@@ -37,6 +37,12 @@ globalThis.chrome = {
   },
 };
 
+// handleInjectMessage 用 window 做"同窗口"判断，node 环境需手动提供
+globalThis.window = globalThis.window || {
+  addEventListener: vi.fn(),
+  postMessage: vi.fn(),
+};
+
 // ════════════════════════════════════════════════════════
 //  从 content.js 提取的可测试函数（与源码同步）
 // ════════════════════════════════════════════════════════
@@ -163,59 +169,18 @@ function sendToBackground(data) {
 }
 
 // ════════════════════════════════════════════════════════
-//  响应体提取纯函数（与 content.js 同步）
+//  inject.js 桥接纯函数（与 content.js 同步）
+//  XHR/fetch 响应体提取函数已随劫持逻辑迁移到 inject.js，
+//  其测试见 tests/unit/inject.test.js
 // ════════════════════════════════════════════════════════
 
-function extractResponseBody(xhr) {
-  try {
-    const rt = xhr.responseType;
-    let raw = null;
-    if (rt === "" || rt === "text" || rt == null) {
-      raw = xhr.responseText;
-    } else if (xhr.response != null) {
-      if (xhr.response instanceof ArrayBuffer) {
-        raw = new TextDecoder("utf-8").decode(new Uint8Array(xhr.response));
-      } else if (typeof xhr.response === "string") {
-        raw = xhr.response;
-      } else {
-        raw = String(xhr.response);
-      }
-    }
-    if (!raw) return null;
-    try { return JSON.parse(raw); } catch { return raw.substring(0, 2000); }
-  } catch {
-    return null;
-  }
-}
-
-function extractFetchResponseBody(body) {
-  if (!body) return null;
-  try { return JSON.parse(body); } catch { return body.substring(0, 2000); }
-}
-
-function buildXhrCompleteData(m, xhr, initiatedAt) {
-  return {
-    url: m.url,
-    method: m.method,
-    statusCode: xhr.status,
-    duration: m.duration,
-    requestBody: m.requestBody,
-    responseBody: extractResponseBody(xhr),
-    stack: m.stack,
-    timeStamp: initiatedAt,
-  };
-}
-
-function buildFetchCompleteData(url, method, resp, body, init, initiatedAt, duration) {
-  return {
-    url,
-    method,
-    statusCode: resp.status,
-    duration,
-    requestBody: init && init.body ? String(init.body) : null,
-    responseBody: extractFetchResponseBody(body),
-    timeStamp: initiatedAt,
-  };
+function handleInjectMessage(event) {
+  if (event.source !== window) return null;
+  const d = event.data;
+  if (!d || typeof d !== "object") return null;
+  if (d.source !== "rm-inject") return null;
+  if (!d.type) return null;
+  return { type: d.type, data: d.data };
 }
 
 // 从 click 事件监听器中提取的判断逻辑
@@ -1184,180 +1149,55 @@ describe("isNonInteractiveContainerTag", () => {
 });
 
 // ════════════════════════════════════════════════════════
-//  extractResponseBody 测试（响应体提取纯函数）
+//  handleInjectMessage 测试（inject.js 桥接消息校验）
 // ════════════════════════════════════════════════════════
 
-describe("extractResponseBody", () => {
-  it("responseType 为空 + JSON responseText → 解析为对象", () => {
-    const xhr = { responseType: "", responseText: '{"code":0,"data":[1,2]}' };
-    expect(extractResponseBody(xhr)).toEqual({ code: 0, data: [1, 2] });
-  });
-
-  it("responseType=text + JSON responseText → 解析为对象", () => {
-    const xhr = { responseType: "text", responseText: '{"ok":true}' };
-    expect(extractResponseBody(xhr)).toEqual({ ok: true });
-  });
-
-  it("responseType 未定义时当作 text 处理", () => {
-    const xhr = { responseText: '{"x":1}' };
-    expect(extractResponseBody(xhr)).toEqual({ x: 1 });
-  });
-
-  it("非 JSON 字符串 → 截断到 2000 字符", () => {
-    const xhr = { responseType: "", responseText: "<html>not json</html>" };
-    const result = extractResponseBody(xhr);
-    expect(typeof result).toBe("string");
-    expect(result).toBe("<html>not json</html>");
-  });
-
-  it("超长非 JSON 字符串截断到 2000", () => {
-    const long = "a".repeat(3000);
-    const xhr = { responseType: "", responseText: long };
-    const result = extractResponseBody(xhr);
-    expect(result.length).toBe(2000);
-  });
-
-  it("responseType=arraybuffer + response 为 ArrayBuffer → 解码后解析", () => {
-    // '{"a":1}' 的 UTF-8 字节
-    const bytes = [123, 34, 97, 34, 58, 49, 125];
-    const buf = new Uint8Array(bytes).buffer;
-    const xhr = { responseType: "arraybuffer", response: buf };
-    expect(extractResponseBody(xhr)).toEqual({ a: 1 });
-  });
-
-  it("responseType=blob + response 为字符串 → 返回截断字符串", () => {
-    const xhr = { responseType: "blob", response: "plain text body" };
-    const result = extractResponseBody(xhr);
-    expect(result).toBe("plain text body");
-  });
-
-  it("responseType=document + response 为对象 → String 转换", () => {
-    const xhr = { responseType: "document", response: { toString: () => "[object Document]" } };
-    const result = extractResponseBody(xhr);
-    expect(typeof result).toBe("string");
-    expect(result).toBe("[object Document]");
-  });
-
-  it("response 为 null → 返回 null", () => {
-    const xhr = { responseType: "arraybuffer", response: null };
-    expect(extractResponseBody(xhr)).toBeNull();
-  });
-
-  it("responseText 为空字符串 → 返回 null", () => {
-    const xhr = { responseType: "", responseText: "" };
-    expect(extractResponseBody(xhr)).toBeNull();
-  });
-
-  it("访问 responseText 抛异常时返回 null（不崩溃）", () => {
-    const xhr = {
-      responseType: "arraybuffer",
-      get responseText() { throw new Error("InvalidStateError"); },
-      response: null,
+describe("handleInjectMessage", () => {
+  it("合法的 inject.js 消息 → 规整为 {type, data}", () => {
+    const event = {
+      source: window,
+      data: { source: "rm-inject", type: "XHR_COMPLETE", data: { url: "/api", statusCode: 200 } },
     };
-    expect(() => extractResponseBody(xhr)).not.toThrow();
-    expect(extractResponseBody(xhr)).toBeNull();
-  });
-});
-
-// ════════════════════════════════════════════════════════
-//  extractFetchResponseBody 测试
-// ════════════════════════════════════════════════════════
-
-describe("extractFetchResponseBody", () => {
-  it("JSON 字符串 → 解析为对象", () => {
-    expect(extractFetchResponseBody('{"items":[1,2]}')).toEqual({ items: [1, 2] });
+    expect(handleInjectMessage(event)).toEqual({
+      type: "XHR_COMPLETE",
+      data: { url: "/api", statusCode: 200 },
+    });
   });
 
-  it("非 JSON 字符串 → 截断到 2000", () => {
-    expect(extractFetchResponseBody("hello world")).toBe("hello world");
+  it("FETCH_COMPLETE 消息也能正确透传", () => {
+    const event = {
+      source: window,
+      data: { source: "rm-inject", type: "FETCH_COMPLETE", data: { url: "/s", responseBody: { ok: 1 } } },
+    };
+    const msg = handleInjectMessage(event);
+    expect(msg.type).toBe("FETCH_COMPLETE");
+    expect(msg.data.responseBody).toEqual({ ok: 1 });
   });
 
-  it("超长字符串截断到 2000", () => {
-    const long = "x".repeat(3000);
-    expect(extractFetchResponseBody(long).length).toBe(2000);
+  it("跨窗口消息（source !== window）→ 忽略", () => {
+    const event = {
+      source: {}, // 其他 window/iframe
+      data: { source: "rm-inject", type: "XHR_COMPLETE", data: {} },
+    };
+    expect(handleInjectMessage(event)).toBeNull();
   });
 
-  it("空字符串 → null", () => {
-    expect(extractFetchResponseBody("")).toBeNull();
+  it("非 rm-inject 标记的消息（页面自身 postMessage）→ 忽略", () => {
+    const event = { source: window, data: { source: "some-page-lib", type: "XHR_COMPLETE", data: {} } };
+    expect(handleInjectMessage(event)).toBeNull();
   });
 
-  it("null → null", () => {
-    expect(extractFetchResponseBody(null)).toBeNull();
+  it("data 不是对象（字符串/数字）→ 忽略", () => {
+    expect(handleInjectMessage({ source: window, data: "hello" })).toBeNull();
+    expect(handleInjectMessage({ source: window, data: 42 })).toBeNull();
   });
 
-  it("undefined → null", () => {
-    expect(extractFetchResponseBody(undefined)).toBeNull();
-  });
-});
-
-// ════════════════════════════════════════════════════════
-//  buildXhrCompleteData 测试
-// ════════════════════════════════════════════════════════
-
-describe("buildXhrCompleteData", () => {
-  it("组装完整消息 data，timeStamp 为发起时间 initiatedAt", () => {
-    const m = { url: "https://api.example.com/data", method: "POST", duration: 120, requestBody: { a: 1 }, stack: "at foo" };
-    const xhr = { status: 200, responseType: "", responseText: '{"code":0}' };
-    const initiatedAt = 1700000000000;
-    const data = buildXhrCompleteData(m, xhr, initiatedAt);
-    expect(data.url).toBe("https://api.example.com/data");
-    expect(data.method).toBe("POST");
-    expect(data.statusCode).toBe(200);
-    expect(data.duration).toBe(120);
-    expect(data.requestBody).toEqual({ a: 1 });
-    expect(data.responseBody).toEqual({ code: 0 });
-    expect(data.stack).toBe("at foo");
-    expect(data.timeStamp).toBe(initiatedAt);
+  it("data 为 null → 忽略", () => {
+    expect(handleInjectMessage({ source: window, data: null })).toBeNull();
   });
 
-  it("responseBody 通过 extractResponseBody 提取（responseType 非 text 兜底）", () => {
-    const m = { url: "/api", method: "GET", duration: 50 };
-    const bytes = [123, 34, 111, 107, 34, 58, 49, 125]; // '{"ok":1}'
-    const xhr = { status: 200, responseType: "arraybuffer", response: new Uint8Array(bytes).buffer };
-    const data = buildXhrCompleteData(m, xhr, 12345);
-    expect(data.responseBody).toEqual({ ok: 1 });
-  });
-
-  it("无响应体时 responseBody 为 null", () => {
-    const m = { url: "/api", method: "GET", duration: 10 };
-    const xhr = { status: 204, responseType: "", responseText: "" };
-    const data = buildXhrCompleteData(m, xhr, 999);
-    expect(data.responseBody).toBeNull();
-    expect(data.statusCode).toBe(204);
-  });
-});
-
-// ════════════════════════════════════════════════════════
-//  buildFetchCompleteData 测试
-// ════════════════════════════════════════════════════════
-
-describe("buildFetchCompleteData", () => {
-  it("组装完整消息 data，timeStamp 为发起时间", () => {
-    const resp = { status: 200 };
-    const init = { method: "POST", body: '{"q":"test"}' };
-    const data = buildFetchCompleteData("https://api.example.com/s", "POST", resp, '{"result":[]}', init, 1700000000000, 88);
-    expect(data.url).toBe("https://api.example.com/s");
-    expect(data.method).toBe("POST");
-    expect(data.statusCode).toBe(200);
-    expect(data.duration).toBe(88);
-    expect(data.requestBody).toBe('{"q":"test"}');
-    expect(data.responseBody).toEqual({ result: [] });
-    expect(data.timeStamp).toBe(1700000000000);
-  });
-
-  it("body 为 null 时 responseBody 为 null（读取失败兜底）", () => {
-    const resp = { status: 500 };
-    const data = buildFetchCompleteData("/api/fail", "GET", resp, null, null, 111, 5);
-    expect(data.responseBody).toBeNull();
-    expect(data.requestBody).toBeNull();
-    expect(data.statusCode).toBe(500);
-    expect(data.timeStamp).toBe(111);
-  });
-
-  it("无 init 时 requestBody 为 null", () => {
-    const resp = { status: 200 };
-    const data = buildFetchCompleteData("/api", "GET", resp, "plain", undefined, 222, 3);
-    expect(data.requestBody).toBeNull();
-    expect(data.responseBody).toBe("plain");
+  it("缺少 type 字段 → 忽略", () => {
+    const event = { source: window, data: { source: "rm-inject", data: { url: "/x" } } };
+    expect(handleInjectMessage(event)).toBeNull();
   });
 });

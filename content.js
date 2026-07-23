@@ -223,111 +223,29 @@
   }, true);
 
   // ════════════════════════════════════════════════════
-  //  网络拦截：XHR / fetch
-  //  响应体提取为纯函数（便于单测）；消息携带发起时间
-  //  initiatedAt，对齐 background 的 webRequest 合并窗口，
-  //  避免慢请求(>2s)合并失败导致 responseBody 丢失。
+  //  网络拦截桥接：接收 inject.js（MAIN world）的 postMessage
+  //
+  //  XHR/fetch 原型劫持已移到 inject.js —— content script 跑在
+  //  isolated world，那里的 fetch/XHR 原型是独立副本，劫持它们
+  // 拦截不到页面 JS 的请求。inject.js 在 MAIN world 劫持到请求后，
+  //  通过 window.postMessage 把数据发过来（MAIN world 没有 chrome API），
+  //  由这里转发给 background。
   // ════════════════════════════════════════════════════
 
-  // ── 响应体提取（纯函数） ───────────────────────────
-  // responseType 非 text 时 responseText 不可访问，用 response 兜底
-  function extractResponseBody(xhr) {
-    try {
-      const rt = xhr.responseType;
-      let raw = null;
-      if (rt === "" || rt === "text" || rt == null) {
-        raw = xhr.responseText;
-      } else if (xhr.response != null) {
-        if (xhr.response instanceof ArrayBuffer) {
-          raw = new TextDecoder("utf-8").decode(new Uint8Array(xhr.response));
-        } else if (typeof xhr.response === "string") {
-          raw = xhr.response;
-        } else {
-          raw = String(xhr.response);
-        }
-      }
-      if (!raw) return null;
-      try { return JSON.parse(raw); } catch { return raw.substring(0, 2000); }
-    } catch {
-      return null;
-    }
+  // 纯函数：校验并规整来自 inject.js 的消息，非法/无关消息返回 null（便于单测）
+  function handleInjectMessage(event) {
+    if (event.source !== window) return null;           // 只收同窗口（同 frame）的消息
+    const d = event.data;
+    if (!d || typeof d !== "object") return null;
+    if (d.source !== "rm-inject") return null;          // 只认 inject.js 的标记，避开页面自身的 postMessage
+    if (!d.type) return null;
+    return { type: d.type, data: d.data };
   }
 
-  function extractFetchResponseBody(body) {
-    if (!body) return null;
-    try { return JSON.parse(body); } catch { return body.substring(0, 2000); }
-  }
-
-  function buildXhrCompleteData(m, xhr, initiatedAt) {
-    return {
-      url: m.url,
-      method: m.method,
-      statusCode: xhr.status,
-      duration: m.duration,
-      requestBody: m.requestBody,
-      responseBody: extractResponseBody(xhr),
-      stack: m.stack,
-      timeStamp: initiatedAt,
-    };
-  }
-
-  function buildFetchCompleteData(url, method, resp, body, init, initiatedAt, duration) {
-    return {
-      url,
-      method,
-      statusCode: resp.status,
-      duration,
-      requestBody: init && init.body ? String(init.body) : null,
-      responseBody: extractFetchResponseBody(body),
-      timeStamp: initiatedAt,
-    };
-  }
-
-  // ── XMLHttpRequest ──────────────────────────────────
-  const XHR = XMLHttpRequest.prototype;
-  const origXHROpen = XHR.open;
-  XHR.open = function (method, url) {
-    this._monitor = { method, url };
-    return origXHROpen.apply(this, arguments);
-  };
-  const origXHRSend = XHR.send;
-  XHR.send = function (body) {
-    const m = this._monitor;
-    if (m) {
-      m.requestBody = body instanceof FormData ? Object.fromEntries(body.entries()) : body instanceof Document ? "XML Document" : typeof body === "string" ? body : body;
-      const initiatedAt = Date.now();
-      m.start = performance.now();
-      this.addEventListener("loadend", function () {
-        m.statusCode = this.status;
-        m.duration = Math.round(performance.now() - m.start);
-        sendToBackground({ type: "XHR_COMPLETE", data: buildXhrCompleteData(m, this, initiatedAt) });
-      });
-    }
-    return origXHRSend.apply(this, arguments);
-  };
-
-  // ── fetch ───────────────────────────────────────────
-  const origFetch = window.fetch;
-  window.fetch = function (input, init) {
-    const url = typeof input === "string" ? input : input.url;
-    const method = (init && init.method) || "GET";
-    const initiatedAt = Date.now();
-    const start = performance.now();
-    return origFetch.apply(this, arguments).then((resp) => {
-      const clone = resp.clone();
-      const dur = Math.round(performance.now() - start);
-      clone.text().then((body) => {
-        sendToBackground({ type: "FETCH_COMPLETE", data: buildFetchCompleteData(url, method, resp, body, init, initiatedAt, dur) });
-      }).catch(() => {
-        // body 读取失败也要发消息（responseBody=null），避免请求记录丢失
-        sendToBackground({ type: "FETCH_COMPLETE", data: buildFetchCompleteData(url, method, resp, null, init, initiatedAt, dur) });
-      });
-      return resp;
-    }).catch((err) => {
-      sendToBackground({ type: "FETCH_ERROR", data: { url, method, error: err.message, timeStamp: initiatedAt } });
-      throw err;
-    });
-  };
+  window.addEventListener("message", (e) => {
+    const msg = handleInjectMessage(e);
+    if (msg) sendToBackground(msg);
+  });
 
   // ── DOM 动态插入的资源已由 webRequest 在 background 层统一捕获,
   //    MutationObserver 会产生大量与用户操作无关的噪音（广告、埋点、懒加载等），故移除。
