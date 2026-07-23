@@ -60,6 +60,15 @@ function mergeCookie(cookieJar, url, cookies) {
 }
 
 function buildLocator(r) {
+  // Semantic locator (priority 1) — role-based
+  if (r.role && r.ariaLabel) {
+    return 'page.getByRole("' + r.role + '", { name: "' + r.ariaLabel.replace(/"/g, '\\"') + '" })';
+  }
+  if (r.role && !r.selector) {
+    return 'page.getByRole("' + r.role + '")';
+  }
+
+  // Existing CSS selector logic (priority 2)
   if (r.selector) {
     if (r.selector.startsWith("#")) return `page.locator("${r.selector}")`;
     if (r.selector.startsWith("[name=")) return `page.locator('${r.selector}')`;
@@ -707,6 +716,37 @@ describe("buildLocator 边界用例", () => {
   it("tag 为 A 且有 url 时用 href locator", () => {
     expect(buildLocator({ tag: "A", url: "https://example.com/page" }))
       .toBe(`page.locator('a[href="https://example.com/page"]')`);
+  });
+});
+
+// ════════════════════════════════════════════════════════
+//  buildLocator 语义 locator 增强
+// ════════════════════════════════════════════════════════
+
+describe("buildLocator semantic enhancement", () => {
+  it("role + ariaLabel → getByRole with name", () => {
+    expect(buildLocator({ role: "button", ariaLabel: "提交订单", tag: "BUTTON" }))
+      .toBe('page.getByRole("button", { name: "提交订单" })');
+  });
+
+  it("role without ariaLabel but with selector → falls back to selector", () => {
+    expect(buildLocator({ role: "button", selector: "#btn", tag: "BUTTON" }))
+      .toBe('page.locator("#btn")');
+  });
+
+  it("role without selector and without ariaLabel → getByRole without name", () => {
+    expect(buildLocator({ role: "link", tag: "A", text: "首页" }))
+      .toBe('page.getByRole("link")');
+  });
+
+  it("ariaLabel with quotes gets escaped", () => {
+    expect(buildLocator({ role: "button", ariaLabel: 'He said "OK"', tag: "BUTTON" }))
+      .toBe('page.getByRole("button", { name: "He said \\"OK\\"" })');
+  });
+
+  it("no role → falls through to existing selector logic", () => {
+    expect(buildLocator({ selector: "#login-btn", tag: "BUTTON" }))
+      .toBe('page.locator("#login-btn")');
   });
 });
 

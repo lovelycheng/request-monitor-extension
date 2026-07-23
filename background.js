@@ -639,6 +639,15 @@ function buildPlaywrightScript(records) {
 }
 
 function buildLocator(r) {
+  // Semantic locator (priority 1) — role-based
+  if (r.role && r.ariaLabel) {
+    return 'page.getByRole("' + r.role + '", { name: "' + r.ariaLabel.replace(/"/g, '\\"') + '" })';
+  }
+  if (r.role && !r.selector) {
+    return 'page.getByRole("' + r.role + '")';
+  }
+
+  // Existing CSS selector logic (priority 2)
   if (r.selector) {
     if (r.selector.startsWith("#")) return `page.locator("${r.selector}")`;
     if (r.selector.startsWith("[name=")) return `page.locator('${r.selector}')`;
