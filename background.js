@@ -510,8 +510,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case "CDP_START_RECORDING":
       {
         var tabId = msg.tabId;
+        console.log("[RM] CDP_START_RECORDING tabId=" + tabId + " cdp=" + !!cdp);
+        if (!tabId) { sendResponse({ success: false, error: "No tabId" }); break; }
         if (!cdp) { sendResponse({ success: false, error: "CDP not available" }); break; }
         cdp.attach(tabId).then(function (ok) {
+          console.log("[RM] CDP attach result: " + ok + " for tab " + tabId);
           if (ok) {
             cdp.onNetworkEvent(tabId, function (evt) {
               if (evt.method === "Network.responseReceived") {
@@ -525,6 +528,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return true; // async response
 
     case "CDP_STOP_RECORDING":
+      console.log("[RM] CDP_STOP_RECORDING tabId=" + msg.tabId);
       if (cdp) cdp.detach(msg.tabId);
       sendResponse({ success: true });
       break;
@@ -673,14 +677,17 @@ var RELAY_URL = "ws://127.0.0.1:9223";
 
 function connectToRelay() {
   if (relayWs && relayWs.readyState === 1) return;
+  console.log("[RM] Connecting to relay at " + RELAY_URL + " (attempt " + relayReconnectAttempt + ")");
   try {
     relayWs = new WebSocket(RELAY_URL);
   } catch (e) {
+    console.warn("[RM] Relay connection failed:", e.message);
     scheduleReconnect();
     return;
   }
 
   relayWs.onopen = function () {
+    console.log("[RM] Connected to relay");
     relayReconnectAttempt = 0;
     // Send extension info
     relayWs.send(JSON.stringify({
@@ -696,6 +703,7 @@ function connectToRelay() {
   };
 
   relayWs.onclose = function () {
+    console.log("[RM] Disconnected from relay, will reconnect...");
     relayWs = null;
     scheduleReconnect();
   };

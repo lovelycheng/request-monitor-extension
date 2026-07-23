@@ -472,6 +472,19 @@ if (btnCdp) {
     cdpEnabled = !cdpEnabled;
     chrome.storage.local.set({ cdpEnabled: cdpEnabled });
     btnCdp.classList.toggle("primary", cdpEnabled);
-    chrome.runtime.sendMessage({ type: cdpEnabled ? "CDP_START_RECORDING" : "CDP_STOP_RECORDING" });
+    // Get current tab ID and send with CDP command
+    chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
+      var tabId = tabs && tabs[0] ? tabs[0].id : null;
+      if (!tabId) {
+        console.warn("[RM] No active tab for CDP toggle");
+        return;
+      }
+      chrome.runtime.sendMessage({
+        type: cdpEnabled ? "CDP_START_RECORDING" : "CDP_STOP_RECORDING",
+        tabId: tabId,
+      }, function(resp) {
+        console.log("[RM] CDP toggle response:", resp);
+      });
+    });
   });
 }
