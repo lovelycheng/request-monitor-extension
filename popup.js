@@ -139,6 +139,13 @@ function showDetail(req) {
   pushRow('tag', req.tag);
   pushRow('text', req.text);
   pushRow('错误', req.error);
+  if (req.ref) pushRow('元素引用', req.ref);
+  if (req.role) pushRow('语义角色', req.role);
+  if (req.ariaLabel) pushRow('无障碍标签', req.ariaLabel);
+  if (req.boundingRect) {
+    var br = req.boundingRect;
+    pushRow('元素坐标', '(' + br.x + ', ' + br.y + ') ' + br.width + '×' + br.height);
+  }
   parts.push(basicRows.join(''));
 
   // ── 请求体 ──
@@ -165,6 +172,12 @@ function showDetail(req) {
   if (req.cookies && Array.isArray(req.cookies) && req.cookies.length > 0) {
     parts.push('<div class="label">Cookies</div>');
     parts.push(`<pre class="pre-body">${escHtml(JSON.stringify(req.cookies, null, 2))}</pre>`);
+  }
+
+  // ── 完整响应体 (CDP) ──
+  if (req.responseBodyFull != null) {
+    parts.push('<div class="label">完整响应体 (CDP)</div>');
+    parts.push('<pre class="pre-body">' + formatBody(req.responseBodyFull) + '</pre>');
   }
 
   detailContent.innerHTML = parts.join('');
@@ -444,3 +457,21 @@ chrome.storage.onChanged.addListener((changes, area) => {
     throttledLoad();
   }
 });
+
+// ── CDP Toggle ────────────────────────────────────────
+var btnCdp = document.getElementById("btn-cdp-toggle");
+var cdpEnabled = false;
+
+chrome.storage.local.get(["cdpEnabled"], function(data) {
+  cdpEnabled = !!data.cdpEnabled;
+  if (btnCdp) btnCdp.classList.toggle("primary", cdpEnabled);
+});
+
+if (btnCdp) {
+  btnCdp.addEventListener("click", function() {
+    cdpEnabled = !cdpEnabled;
+    chrome.storage.local.set({ cdpEnabled: cdpEnabled });
+    btnCdp.classList.toggle("primary", cdpEnabled);
+    chrome.runtime.sendMessage({ type: cdpEnabled ? "CDP_START_RECORDING" : "CDP_STOP_RECORDING" });
+  });
+}

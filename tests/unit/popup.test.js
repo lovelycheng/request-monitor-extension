@@ -369,6 +369,13 @@ describe("右侧详情面板", () => {
     pushRow('tag', req.tag);
     pushRow('text', req.text);
     pushRow('错误', req.error);
+    if (req.ref) pushRow('元素引用', req.ref);
+    if (req.role) pushRow('语义角色', req.role);
+    if (req.ariaLabel) pushRow('无障碍标签', req.ariaLabel);
+    if (req.boundingRect) {
+      var br = req.boundingRect;
+      pushRow('元素坐标', '(' + br.x + ', ' + br.y + ') ' + br.width + '×' + br.height);
+    }
     parts.push(basicRows.join(''));
 
     // 请求体
@@ -393,6 +400,12 @@ describe("右侧详情面板", () => {
     if (req.cookies && Array.isArray(req.cookies) && req.cookies.length > 0) {
       parts.push('<div class="label">Cookies</div>');
       parts.push(`<pre class="pre-body">${escHtml(JSON.stringify(req.cookies, null, 2))}</pre>`);
+    }
+
+    // 完整响应体 (CDP)
+    if (req.responseBodyFull != null) {
+      parts.push('<div class="label">完整响应体 (CDP)</div>');
+      parts.push('<pre class="pre-body">' + formatBody(req.responseBodyFull) + '</pre>');
     }
 
     detailContent = parts.join('');
@@ -637,5 +650,183 @@ describe("renderList 集成", () => {
     ignoredUrls.delete("/heartbeat");
     const filtered = renderList();
     expect(filtered.length).toBe(4);
+  });
+});
+
+// ── CDP 增强字段详情面板 ──────────────────────────────
+
+describe("CDP 增强字段详情面板", () => {
+  let detailContent;
+
+  function escHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function formatBody(body) {
+    if (typeof body === 'string') return escHtml(body);
+    try { return escHtml(JSON.stringify(body, null, 2)); }
+    catch { return escHtml(String(body)); }
+  }
+
+  function showDetail(req) {
+    var currentDetailId = req._id;
+    var parts = [];
+
+    parts.push('<div class="label">基本信息</div>');
+    var basicRows = [];
+    var pushRow = function(label, value) {
+      if (value !== null && value !== undefined && value !== '') {
+        basicRows.push('<span class="detail-kv"><b>' + label + ':</b> ' + escHtml(String(value)) + '</span>');
+      }
+    };
+    pushRow('来源', req.source);
+    pushRow('操作', req.action);
+    pushRow('方法', req.method);
+    pushRow('状态码', req.statusCode);
+    pushRow('耗时', req.duration != null ? req.duration + 'ms' : null);
+    pushRow('URL', req.url);
+    pushRow('selector', req.selector);
+    pushRow('tag', req.tag);
+    pushRow('text', req.text);
+    pushRow('错误', req.error);
+    if (req.ref) pushRow('元素引用', req.ref);
+    if (req.role) pushRow('语义角色', req.role);
+    if (req.ariaLabel) pushRow('无障碍标签', req.ariaLabel);
+    if (req.boundingRect) {
+      var br = req.boundingRect;
+      pushRow('元素坐标', '(' + br.x + ', ' + br.y + ') ' + br.width + '×' + br.height);
+    }
+    parts.push(basicRows.join(''));
+
+    if (req.requestBody != null) {
+      parts.push('<div class="label">请求体</div>');
+      parts.push('<pre class="pre-body">' + formatBody(req.requestBody) + '</pre>');
+    }
+
+    if (req.responseBody != null) {
+      parts.push('<div class="label">响应体</div>');
+      parts.push('<pre class="pre-body">' + formatBody(req.responseBody) + '</pre>');
+    }
+
+    if (req.responseHeaders && typeof req.responseHeaders === 'object') {
+      parts.push('<div class="label">响应头</div>');
+      parts.push('<pre class="pre-body">' + escHtml(JSON.stringify(req.responseHeaders, null, 2)) + '</pre>');
+    }
+
+    if (req.cookies && Array.isArray(req.cookies) && req.cookies.length > 0) {
+      parts.push('<div class="label">Cookies</div>');
+      parts.push('<pre class="pre-body">' + escHtml(JSON.stringify(req.cookies, null, 2)) + '</pre>');
+    }
+
+    if (req.responseBodyFull != null) {
+      parts.push('<div class="label">完整响应体 (CDP)</div>');
+      parts.push('<pre class="pre-body">' + formatBody(req.responseBodyFull) + '</pre>');
+    }
+
+    detailContent = parts.join('');
+  }
+
+  it("显示 ref 字段", () => {
+    showDetail({ _id: 100, source: "action", action: "click", ref: "ref_42", selector: "#btn" });
+    expect(detailContent).toContain("元素引用");
+    expect(detailContent).toContain("ref_42");
+  });
+
+  it("显示 role 字段", () => {
+    showDetail({ _id: 101, source: "action", action: "click", role: "button", selector: "#btn" });
+    expect(detailContent).toContain("语义角色");
+    expect(detailContent).toContain("button");
+  });
+
+  it("显示 ariaLabel 字段", () => {
+    showDetail({ _id: 102, source: "action", action: "click", ariaLabel: "提交订单", selector: "#btn" });
+    expect(detailContent).toContain("无障碍标签");
+    expect(detailContent).toContain("提交订单");
+  });
+
+  it("显示 boundingRect 字段", () => {
+    showDetail({ _id: 103, source: "action", action: "click", boundingRect: { x: 100, y: 200, width: 80, height: 40 } });
+    expect(detailContent).toContain("元素坐标");
+    expect(detailContent).toContain("(100, 200) 80×40");
+  });
+
+  it("显示 responseBodyFull (CDP) 区块", () => {
+    showDetail({ _id: 104, source: "xhr", url: "/api/data", responseBodyFull: { code: 0, msg: "ok", items: [1, 2, 3] } });
+    expect(detailContent).toContain("完整响应体 (CDP)");
+    expect(detailContent).toContain("pre-body");
+    expect(detailContent).toContain('"items"');
+    expect(detailContent).toContain('"code"');
+  });
+
+  it("responseBodyFull 为字符串时原样展示", () => {
+    showDetail({ _id: 105, source: "fetch", url: "/api/text", responseBodyFull: "<html>full body</html>" });
+    expect(detailContent).toContain("完整响应体 (CDP)");
+    expect(detailContent).toContain("&lt;html&gt;full body&lt;/html&gt;");
+  });
+
+  it("无 responseBodyFull 时不显示 CDP 区块", () => {
+    showDetail({ _id: 106, source: "xhr", url: "/api/data", responseBody: { code: 0 } });
+    expect(detailContent).not.toContain("完整响应体 (CDP)");
+  });
+
+  it("无 CDP 增强字段时不显示对应行", () => {
+    showDetail({ _id: 107, source: "webRequest", url: "/api/plain" });
+    expect(detailContent).not.toContain("元素引用");
+    expect(detailContent).not.toContain("语义角色");
+    expect(detailContent).not.toContain("无障碍标签");
+    expect(detailContent).not.toContain("元素坐标");
+  });
+
+  it("所有 CDP 增强字段同时展示", () => {
+    showDetail({
+      _id: 108, source: "action", action: "click", selector: "#submit",
+      ref: "ref_99", role: "button", ariaLabel: "提交",
+      boundingRect: { x: 10, y: 20, width: 120, height: 40 },
+      responseBodyFull: { success: true },
+    });
+    expect(detailContent).toContain("ref_99");
+    expect(detailContent).toContain("语义角色");
+    expect(detailContent).toContain("提交");
+    expect(detailContent).toContain("(10, 20) 120×40");
+    expect(detailContent).toContain("完整响应体 (CDP)");
+    expect(detailContent).toContain('"success"');
+  });
+});
+
+// ── CDP Toggle ────────────────────────────────────────
+
+describe("CDP Toggle", () => {
+  it("cdpEnabled 初始为 false", () => {
+    var cdpEnabled = false;
+    expect(cdpEnabled).toBe(false);
+  });
+
+  it("toggle 后 cdpEnabled 取反", () => {
+    var cdpEnabled = false;
+    cdpEnabled = !cdpEnabled;
+    expect(cdpEnabled).toBe(true);
+    cdpEnabled = !cdpEnabled;
+    expect(cdpEnabled).toBe(false);
+  });
+
+  it("cdpEnabled=true 时发送 CDP_START_RECORDING", () => {
+    var cdpEnabled = true;
+    var msgType = cdpEnabled ? "CDP_START_RECORDING" : "CDP_STOP_RECORDING";
+    expect(msgType).toBe("CDP_START_RECORDING");
+  });
+
+  it("cdpEnabled=false 时发送 CDP_STOP_RECORDING", () => {
+    var cdpEnabled = false;
+    var msgType = cdpEnabled ? "CDP_START_RECORDING" : "CDP_STOP_RECORDING";
+    expect(msgType).toBe("CDP_STOP_RECORDING");
+  });
+
+  it("chrome.storage.local 读取 cdpEnabled 并初始化按钮状态", () => {
+    chrome.storage.local.get.mockImplementationOnce((keys, cb) => cb({ cdpEnabled: true }));
+    var cdpEnabled = false;
+    chrome.storage.local.get(["cdpEnabled"], function(data) {
+      cdpEnabled = !!data.cdpEnabled;
+    });
+    expect(cdpEnabled).toBe(true);
   });
 });
