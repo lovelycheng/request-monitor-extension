@@ -530,8 +530,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           console.log("[RM] CDP attach result: " + ok + " for tab " + tabId);
           if (ok) {
             cdp.onNetworkEvent(tabId, function (evt) {
+              console.log("[RM] CDP event: " + evt.method);
               if (evt.method === "Network.responseReceived") {
-                mergeCDPResponse(tabId, evt.params);
+                // 直接从 CDP 创建记录（含完整响应体）
+                var params = evt.params;
+                var resp = params.response || {};
+                if (resp.url && !resp.url.startsWith("chrome-extension://")) {
+                  cdp.getResponseBody(tabId, params.requestId).then(function (result) {
+                    var body = null;
+                    if (result.base64) {
+                      body = "[base64 binary, " + (result.body || "").length + " chars]";
+                    } else {
+                      try { body = JSON.parse(result.body); } catch (e) { body = result.body; }
+                    }
+                    persistRequest({
+                      source: "cdp",
+                      url: resp.url,
+                      method: resp.requestMethod || "GET",
+                      statusCode: resp.status,
+                      responseHeaders: resp.headers || null,
+                      responseBodyFull: body,
+                      cdpRequestId: params.requestId,
+                      timeStamp: (params.timestamp || Date.now() / 1000) * 1000,
+                      mimeType: resp.mimeType,
+                    });
+                    console.log("[RM] CDP captured: " + (resp.requestMethod || "GET") + " " + resp.url.substring(0, 80) + " status=" + resp.status);
+                  }).catch(function (e) {
+                    console.warn("[RM] CDP getResponseBody failed:", e && e.message);
+                  });
+                }
               }
             });
           }
