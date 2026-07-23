@@ -14,7 +14,7 @@ function createRelay(opts) {
   const pendingRequests = new Map(); // id -> { timer }
 
   // ── Extension side (port 9223) ──────────────────────
-  const wssExt = new WebSocketServer({ port: extPort });
+  var wssExt = new WebSocketServer({ port: extPort, host: "127.0.0.1" });
   wssExt.on("connection", function (ws) {
     extensionWs = ws;
 
@@ -22,13 +22,12 @@ function createRelay(opts) {
       var msg;
       try { msg = JSON.parse(data); } catch (e) { return; }
 
-      // Response from extension -> forward to Claude
+      // Response from extension -> forward to Claude (only if pending request exists)
       if (typeof msg.id === "number") {
         var entry = pendingRequests.get(msg.id);
-        if (entry) {
-          clearTimeout(entry.timer);
-          pendingRequests.delete(msg.id);
-        }
+        if (!entry) return; // Drop unsolicited responses
+        clearTimeout(entry.timer);
+        pendingRequests.delete(msg.id);
         if (claudeWs && claudeWs.readyState === 1) {
           claudeWs.send(JSON.stringify(msg));
         }
@@ -55,7 +54,7 @@ function createRelay(opts) {
   });
 
   // ── Claude side (port 9222) ─────────────────────────
-  var wssClaude = new WebSocketServer({ port: claudePort });
+  var wssClaude = new WebSocketServer({ port: claudePort, host: "127.0.0.1" });
   wssClaude.on("connection", function (ws) {
     claudeWs = ws;
 
