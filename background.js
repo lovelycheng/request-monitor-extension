@@ -1,6 +1,11 @@
 // Import CDP controller (service worker uses importScripts, not ES modules)
 if (typeof importScripts !== "undefined") {
-  try { importScripts("cdp-controller.js"); } catch (e) { /* not in service worker context */ }
+  try {
+    importScripts("cdp-controller.js");
+    console.log("[RM] cdp-controller.js loaded, CDPController=" + (typeof CDPController));
+  } catch (e) {
+    console.error("[RM] Failed to load cdp-controller.js:", e.message);
+  }
 }
 
 const MAX_RECORDS = 500;
@@ -12,6 +17,7 @@ let _stateRestored = false; // 标记 restoreState 是否已完成
 
 // CDP Controller — loaded from cdp-controller.js
 var cdp = typeof CDPController !== "undefined" ? new CDPController() : null;
+console.log("[RM] CDP controller initialized: " + (cdp ? "OK" : "NULL (importScripts may have failed)"));
 
 // 静态资源类型：这些请求不录制（JS/CSS/图片/字体/媒体/WS/ping）
 const SKIP_TYPES = new Set([
