@@ -225,6 +225,12 @@ CDPController.prototype.evaluate = function (tabId, expression) {
 // Event Buffers
 
 CDPController.prototype._handleEvent = function (tabId, method, params) {
+  // Notify registered callback (used by background.js for mergeCDPResponse)
+  var cb = this._networkCallbacks.get(tabId);
+  if (cb) {
+    try { cb({ method: method, params: params }); } catch (e) { /* ignore */ }
+  }
+
   if (method === "Network.requestWillBeSent") {
     var buf = this._networkBuffers.get(tabId);
     if (buf) {

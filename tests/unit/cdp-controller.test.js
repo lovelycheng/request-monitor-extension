@@ -602,7 +602,7 @@ describe("CDPController", () => {
       });
     });
 
-    it("does not fire callback for non-Network events", async () => {
+    it("fires callback for all CDP events (caller filters by method)", async () => {
       mockAttach.mockResolvedValue(undefined);
       mockSendCommand.mockResolvedValue(undefined);
       await cdp.attach(10);
@@ -615,7 +615,10 @@ describe("CDPController", () => {
         args: [],
       });
 
-      expect(cb).not.toHaveBeenCalled();
+      expect(cb).toHaveBeenCalledWith({
+        method: "Runtime.consoleAPICalled",
+        params: { type: "log", args: [] },
+      });
     });
   });
 

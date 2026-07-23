@@ -315,6 +315,7 @@ function mergeCDPResponse(tabId, entry) {
   var resp = entry.response || {};
   var url = resp.url || entry.url;
   var method = resp.requestMethod || entry.method;
+  console.log("[RM] mergeCDPResponse: " + method + " " + (url || "").substring(0, 80) + " requestId=" + entry.requestId);
   var existing = requests.find(function (r) {
     return r.url === url &&
       r.method === method &&
@@ -322,7 +323,9 @@ function mergeCDPResponse(tabId, entry) {
   });
 
   if (existing) {
+    console.log("[RM] mergeCDPResponse: matched existing record, fetching body...");
     cdp.getResponseBody(tabId, entry.requestId).then(function (result) {
+      console.log("[RM] mergeCDPResponse: got body, base64=" + result.base64 + " length=" + (result.body || "").length);
       if (result.base64) {
         existing.responseBodyFull = "[base64 binary data]";
       } else {
@@ -331,7 +334,11 @@ function mergeCDPResponse(tabId, entry) {
       }
       existing.cdpRequestId = entry.requestId;
       chrome.storage.local.set({ requests: requests.slice(-200) });
-    }).catch(function () {});
+    }).catch(function (e) {
+      console.warn("[RM] mergeCDPResponse: getResponseBody failed:", e && e.message);
+    });
+  } else {
+    console.log("[RM] mergeCDPResponse: no matching record found (url=" + url + ")");
   }
 }
 
