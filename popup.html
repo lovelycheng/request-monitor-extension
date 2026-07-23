@@ -300,6 +300,52 @@ body{
   100%{box-shadow:0 0 0 0 rgba(255,176,0,0)}
 }
 
+/* ════════════════ Timeline view (时间轴) ════════════════
+   横向瀑布图：按真实时间戳把每个事件定位到水平时间轴上，
+   直观呈现操作的先后与间隔。左侧固定列给相对时间+时钟时间，
+   右侧 track 里圆点位置 = (ts-min)/(max-min)。 */
+#timeline-view{flex:1;overflow-y:auto;overflow-x:hidden;padding:8px 12px;display:none}
+#timeline-view.visible{display:block}
+.tl-axis,.tl-row{display:flex;align-items:center;gap:8px}
+.tl-axis{
+  padding:2px 0 7px;border-bottom:1px solid var(--line);margin-bottom:4px;
+  position:sticky;top:0;background:var(--ink);z-index:1;
+}
+.tl-row{padding:3px 0;cursor:pointer;border-radius:3px}
+.tl-row:hover{background:var(--ink-2)}
+.tl-row.active{background:rgba(255,176,0,.10)}
+.tl-time{
+  width:52px;flex-shrink:0;text-align:right;
+  font-family:var(--mono);font-size:10px;font-weight:600;color:var(--amber);
+}
+.tl-clock{
+  width:74px;flex-shrink:0;
+  font-family:var(--mono);font-size:9px;color:var(--ice-3);
+}
+.tl-track{flex:1;position:relative;height:20px;min-width:0}
+.tl-axis .tl-track{height:14px}
+.tl-tick{
+  position:absolute;top:0;transform:translateX(-50%);
+  font-family:var(--mono);font-size:8px;color:var(--ice-3);white-space:nowrap;
+}
+.tl-tick:first-child{transform:none}
+.tl-tick:last-child{transform:translateX(-100%)}
+.tl-marker{
+  position:absolute;top:50%;transform:translateY(-50%);
+  display:flex;align-items:center;gap:5px;max-width:100%;min-width:0;
+}
+.tl-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;box-shadow:0 0 5px currentColor}
+.tl-dot.webRequest{background:var(--signal);color:var(--signal)}
+.tl-dot.xhr{background:var(--amber);color:var(--amber)}
+.tl-dot.fetch{background:var(--purple);color:var(--purple)}
+.tl-dot.dom{background:var(--yellow);color:var(--yellow)}
+.tl-dot.event{background:var(--pink);color:var(--pink)}
+.tl-dot.action{background:var(--orange);color:var(--orange)}
+.tl-label{
+  font-family:var(--mono);font-size:10px;color:var(--ice-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+}
+
 @media (prefers-reduced-motion:reduce){
   .badge-dot.live{animation:none;box-shadow:none}
   .modal-overlay.visible{animation:none}
@@ -325,6 +371,10 @@ body{
   <div class="list-panel">
     <!-- Toolbar -->
     <div class="toolbar">
+      <div class="toolbar-group">
+        <button id="btn-view-list" class="primary">列表</button>
+        <button id="btn-view-timeline">时间轴</button>
+      </div>
       <div class="toolbar-group">
         <button id="btn-select-all">全选</button>
         <button id="btn-deselect">取消</button>
@@ -379,6 +429,9 @@ body{
         等待网络请求...
       </div>
     </div>
+
+    <!-- Timeline (时间轴视图，默认隐藏) -->
+    <div id="timeline-view"></div>
   </div>
 
   <!-- ══ Right: detail panel ══ -->

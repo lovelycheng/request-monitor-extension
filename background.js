@@ -362,14 +362,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     case "EXPORT_REQUESTS":
       {
-        const blob = new Blob([JSON.stringify(requests, null, 2)], {
-          type: "application/json",
-        });
-        chrome.downloads.download({
-          url: URL.createObjectURL(blob),
-          filename: `requests-${Date.now()}.json`,
-          saveAs: true,
-        });
+        downloadTextFile(
+          `requests-${Date.now()}.json`,
+          JSON.stringify(requests, null, 2),
+          "application/json"
+        );
         sendResponse({ success: true });
       }
       break;
@@ -381,12 +378,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ? requests.filter((r) => selectedIds.includes(r._id))
           : requests;
         const script = buildPlaywrightScript(records);
-        const blob = new Blob([script], { type: "text/javascript" });
-        chrome.downloads.download({
-          url: URL.createObjectURL(blob),
-          filename: `playwright-script-${Date.now()}.js`,
-          saveAs: true,
-        });
+        downloadTextFile(`playwright-script-${Date.now()}.js`, script, "text/javascript");
         sendResponse({ success: true });
       }
       break;
@@ -407,14 +399,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             })),
             origins: [],
           };
-          const blob = new Blob([JSON.stringify(state, null, 2)], {
-            type: "application/json",
-          });
-          chrome.downloads.download({
-            url: URL.createObjectURL(blob),
-            filename: "browser-state.json",
-            saveAs: true,
-          });
+          downloadTextFile("browser-state.json", JSON.stringify(state, null, 2), "application/json");
           sendResponse({ success: true, count: state.cookies.length });
         });
       }
@@ -584,8 +569,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 // ════════════════════════════════════════════════════
+//  文件下载辅助
+// ════════════════════════════════════════════════════
+
+// MV3 Service Worker 没有 URL.createObjectURL（会抛错），
+// 改用 data URL 触发下载。encodeURIComponent 兼容中文注释。
+function downloadTextFile(filename, content, mime) {
+  const dataUrl = `data:${mime};charset=utf-8,` + encodeURIComponent(content);
+  chrome.downloads.download({ url: dataUrl, filename, saveAs: true });
+}
+
+// ════════════════════════════════════════════════════
 //  导出为 Playwright 脚本
 // ════════════════════════════════════════════════════
+
+// 回放等待上限：录制中若有长时间空闲（如离开页面几分钟），
+// 截断到该值，避免导出的脚本傻等。单位 ms。
+const MAX_REPLAY_DELAY_MS = 30000;
+
+// 纯函数：根据相邻两条记录的真实时间戳，计算回放时应等待的毫秒数。
+// 让导出脚本还原用户真实操作节奏（点击间隔 2s 就等 2s），而非固定 500ms。
+// 任一时间戳缺失/非有限，或时间倒流（gap<=0）时返回 0；超过上限则截断。
+function replayDelayMs(prevTs, curTs) {
+  if (prevTs == null || curTs == null) return 0;
+  const gap = curTs - prevTs;
+  if (!Number.isFinite(gap) || gap <= 0) return 0;
+  return Math.min(gap, MAX_REPLAY_DELAY_MS);
+}
 
 function buildPlaywrightScript(records) {
   const lines = [];
@@ -628,7 +638,7 @@ function buildPlaywrightScript(records) {
 
   if (firstUrl) {
     lines.push(`  await page.goto("${firstUrl}", { waitUntil: "domcontentloaded", timeout: 30000 });`);
-    lines.push(`  await page.waitForTimeout(2000);`);
+    lines.push(`  // 页面加载后的等待由下方真实录制间隔驱动，不再固定 2s`);
     lines.push(``);
   }
 
@@ -637,22 +647,34 @@ function buildPlaywrightScript(records) {
     (a, b) => (a.timeStamp || 0) - (b.timeStamp || 0)
   );
 
+  // 以第一条记录的时间为基准，后续事件按真实录制间隔回放
+  let prevTs = sorted.length ? sorted[0].timeStamp : null;
+
   for (const r of sorted) {
     if (r.source === "action") {
+      // 按真实间隔等待（还原用户操作节奏）
+      const delay = replayDelayMs(prevTs, r.timeStamp);
+      if (delay > 0) {
+        lines.push(`  await page.waitForTimeout(${delay});`);
+      }
       if (r.action === "click") {
         const loc = buildLocator(r);
         lines.push(`  // 点击 ${r.selector || r.text || r.tag}`);
         lines.push(`  await ${loc}.click();`);
-        lines.push(`  await page.waitForTimeout(500);`);
       } else if (r.action === "input") {
         const loc = buildLocator(r);
         const val = (r.value || "").replace(/`/g, "\\`").replace(/\$/g, "\\$");
         lines.push(`  // 输入 ${r.selector || r.placeholder || r.tag}`);
         lines.push(`  await ${loc}.fill(\`${val}\`);`);
       }
+      prevTs = r.timeStamp;
     } else if (r.source === "webRequest" || r.source === "xhr" || r.source === "fetch") {
       const method = r.method || "GET";
       if (method === "GET" && !r.requestBody) continue;
+      const delay = replayDelayMs(prevTs, r.timeStamp);
+      if (delay > 0) {
+        lines.push(`  await page.waitForTimeout(${delay});`);
+      }
       const url = r.url.replace(/'/g, "\\'");
       let body = "null";
       if (r.requestBody) {
@@ -667,6 +689,7 @@ function buildPlaywrightScript(records) {
       lines.push(`  await page.evaluate(async () => {`);
       lines.push(`    await fetch('${url}', { method: '${method}', body: ${body} });`);
       lines.push(`  });`);
+      prevTs = r.timeStamp;
     }
     lines.push(``);
   }

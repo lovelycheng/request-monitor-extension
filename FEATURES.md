@@ -110,3 +110,14 @@
 | 60 | 仪器铭牌风标签 | 各区块标题等宽大写 + 琥珀小竖条前缀 | `popup.html` .detail-body .label |
 | 61 | 信号条选中/活动态 | 列表行左侧 2px 琥珀信号条，活动态加辉光 | `popup.html` .request-item::before |
 | 62 | 冷暖对比状态色 | 2xx 信号青绿（冷）/ 4xx-5xx 故障红（暖），与琥珀主色形成冷暖对比 | `popup.html` .status-code / .method-badge / .source-badge |
+
+## 十、时间轴视图与真实节奏回放
+
+> 新增独立时间轴视图（横向瀑布图），按真实时间戳分布事件；导出脚本改为按录制的真实操作间隔回放，还原用户节奏。
+
+| # | 功能 | 说明 | 代码位置 |
+|---|------|------|----------|
+| 63 | 列表/时间轴视图切换 | 工具栏「列表」「时间轴」按钮切换两种视图 | `popup.js` setView |
+| 64 | 时间轴横向瀑布图 | 按真实时间戳把事件定位到水平时间轴，圆点位置=(ts-min)/(max-min)，含顶部时间刻度 | `popup.js` renderTimeline + `popup.html` .tl-* |
+| 65 | 相对时间+时钟时间显示 | 每个事件显示 +X.Xs 相对时间与 HH:MM:SS.mmm 时钟时间 | `popup.js` formatRelativeTime / formatClockTime |
+| 66 | 导出脚本按真实间隔回放 | 用相邻记录真实时间差生成 waitForTimeout（上限 30s），替代固定 500ms/2000ms | `background.js` replayDelayMs + buildPlaywrightScript |

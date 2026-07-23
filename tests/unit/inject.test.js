@@ -150,6 +150,15 @@ function postToContent(window, type, data) {
   }
 }
 
+// resolveUrl（与源码同步）：相对 URL → 绝对 URL，依赖全局 location
+function resolveUrl(u) {
+  try {
+    return new URL(u, location.href).href;
+  } catch (e) {
+    return u;
+  }
+}
+
 // ════════════════════════════════════════════════════════
 //  extractResponseBody 测试（响应体提取纯函数）
 // ════════════════════════════════════════════════════════
@@ -343,6 +352,40 @@ describe("postToContent 协议", () => {
 });
 
 // ════════════════════════════════════════════════════════
+//  resolveUrl 测试（URL 归一化，保证与 webRequest 的绝对 URL 可合并）
+// ════════════════════════════════════════════════════════
+
+describe("resolveUrl", () => {
+  beforeEach(() => {
+    globalThis.location = { href: "http://127.0.0.1:8765/page/sub" };
+  });
+  afterEach(() => {
+    delete globalThis.location; // 防止泄漏影响后续集成测试
+  });
+
+  it("把前导斜杠相对路径解析为绝对 URL", () => {
+    expect(resolveUrl("/api/users")).toBe("http://127.0.0.1:8765/api/users");
+  });
+
+  it("把无前导斜杠相对路径按当前目录解析", () => {
+    expect(resolveUrl("api/users")).toBe("http://127.0.0.1:8765/page/api/users");
+  });
+
+  it("绝对 URL 保持不变", () => {
+    expect(resolveUrl("https://api.example.com/x?q=1")).toBe("https://api.example.com/x?q=1");
+  });
+
+  it("协议相对 URL 补全协议", () => {
+    expect(resolveUrl("//cdn.example.com/a.js")).toBe("http://cdn.example.com/a.js");
+  });
+
+  it("location 不可用时原样返回（容错，不抛异常）", () => {
+    delete globalThis.location;
+    expect(resolveUrl("/api/x")).toBe("/api/x");
+  });
+});
+
+// ════════════════════════════════════════════════════════
 //  集成：真实加载 inject.js，验证劫持确实触发 postMessage
 // ════════════════════════════════════════════════════════
 
@@ -429,5 +472,33 @@ describe("inject.js 劫持集成", () => {
     // 在同一个 window 上再次执行源码，应被守卫拦截
     (0, eval)(INJECT_SRC);
     expect(win.fetch).toBe(hijackedFetch); // fetch 未被再次包装
+  });
+
+  it("相对 URL 被解析为绝对 URL（与 webRequest 捕获的 URL 对齐，保证可合并）", async () => {
+    globalThis.location = { href: "http://127.0.0.1:8765/" };
+    try {
+      const win = makeWindow();
+      const { XMLHttpRequest } = makeXHRMock();
+      installInject({ window: win, XMLHttpRequest, fetch: makeFetchMock('{"ok":1}') });
+
+      // fetch 相对路径
+      await win.fetch("/api/data");
+      await new Promise((r) => setTimeout(r, 0));
+      expect(win.posted[0].type).toBe("FETCH_COMPLETE");
+      expect(win.posted[0].data.url).toBe("http://127.0.0.1:8765/api/data");
+
+      // XHR 相对路径
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", "/api/users");
+      xhr.send();
+      xhr.status = 200;
+      xhr.responseText = "{}";
+      xhr._emit("loadend");
+      const xhrMsg = win.posted[win.posted.length - 1];
+      expect(xhrMsg.type).toBe("XHR_COMPLETE");
+      expect(xhrMsg.data.url).toBe("http://127.0.0.1:8765/api/users");
+    } finally {
+      delete globalThis.location;
+    }
   });
 });

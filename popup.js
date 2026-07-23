@@ -2,8 +2,10 @@ const listEl = document.getElementById("request-list");
 const detailPanel = document.getElementById("detail-panel");
 const detailContent = document.getElementById("detail-content");
 const countEl = document.getElementById("record-count");
+const timelineEl = document.getElementById("timeline-view");
 
 let currentDetailId = null;  // 当前右侧详情展示的请求 _id
+let currentView = "list";    // 当前视图："list" | "timeline"
 
 const filterUrl = document.getElementById("filter-url");
 const filterMethod = document.getElementById("filter-method");
@@ -33,6 +35,46 @@ function shortenUrl(url) {
   } catch {
     return url && url.length > 80 ? url.substring(0, 80) + '...' : (url || '');
   }
+}
+
+// ── 时间轴纯函数 ────────────────────────────────────
+
+// 相对时间格式化：ms → "+350ms"（不足 1s）或 "+1.2s"（≥1s，保留 1 位小数）
+function formatRelativeTime(ms) {
+  if (!Number.isFinite(ms) || ms < 0) ms = 0;
+  if (ms < 1000) return "+" + Math.round(ms) + "ms";
+  return "+" + (ms / 1000).toFixed(1) + "s";
+}
+
+// 时钟时间格式化：epoch ms → 本地 "HH:MM:SS.mmm"，非法输入返回 ""
+function formatClockTime(ts) {
+  if (!Number.isFinite(ts)) return "";
+  const d = new Date(ts);
+  const pad = (n, w) => String(n).padStart(w, "0");
+  return (
+    pad(d.getHours(), 2) + ":" + pad(d.getMinutes(), 2) + ":" +
+    pad(d.getSeconds(), 2) + "." + pad(d.getMilliseconds(), 3)
+  );
+}
+
+// 把时间戳映射到时间轴横向百分比位置（0-100）。
+// 区间为零/负或输入非有限时返回 0；越界截断到 [0,100]。
+function timeToPercent(ts, minTs, maxTs) {
+  if (!Number.isFinite(ts) || !Number.isFinite(minTs) || !Number.isFinite(maxTs)) return 0;
+  const range = maxTs - minTs;
+  if (range <= 0) return 0;
+  const pct = ((ts - minTs) / range) * 100;
+  return Math.max(0, Math.min(100, pct));
+}
+
+// 时间轴事件标签：action 显示 [动作] 定位串；请求显示 "方法 短路径"
+function timelineLabel(r) {
+  if (r.source === "action") {
+    return "[" + (r.action || "?") + "] " + (r.selector || r.text || r.tag || "");
+  }
+  const method = r.method || "";
+  const path = r.url ? shortenUrl(r.url) : "";
+  return (method + " " + path).trim() || r.url || "";
 }
 
 function matchFilter(r) {
@@ -113,6 +155,60 @@ function renderList() {
   if (currentDetailId && !filtered.some((r) => r._id === currentDetailId)) {
     closeDetail();
   }
+
+  // 时间轴视图下同步刷新
+  if (currentView === "timeline") renderTimeline();
+}
+
+// ── 时间轴视图渲染 ──────────────────────────────────
+
+function renderTimeline() {
+  const items = allRequests
+    .filter((r) => matchFilter(r) && !isIgnored(r.url) && !sessionExcludedIds.has(r._id))
+    .filter((r) => Number.isFinite(r.timeStamp))
+    .sort((a, b) => a.timeStamp - b.timeStamp);
+
+  if (items.length === 0) {
+    timelineEl.innerHTML = '<div class="empty-state">无匹配记录</div>';
+    return;
+  }
+
+  const minTs = items[0].timeStamp;
+  const maxTs = items[items.length - 1].timeStamp;
+  const range = maxTs - minTs;
+
+  // 顶部时间刻度轴（5 个刻度）
+  const TICKS = 5;
+  let axis = '<div class="tl-axis"><span class="tl-time"></span><span class="tl-clock"></span><div class="tl-track">';
+  for (let i = 0; i < TICKS; i++) {
+    const t = range * i / (TICKS - 1);
+    const left = 100 * i / (TICKS - 1);
+    axis += `<span class="tl-tick" style="left:${left}%">${formatRelativeTime(t)}</span>`;
+  }
+  axis += "</div></div>";
+
+  const rows = items
+    .map((r) => {
+      const rel = r.timeStamp - minTs;
+      const pct = timeToPercent(r.timeStamp, minTs, maxTs);
+      const activeCls = currentDetailId === r._id ? " active" : "";
+      const dotCls = r.source || "webRequest";
+      const label = timelineLabel(r);
+      return `
+      <div class="tl-row${activeCls}" data-id="${r._id}">
+        <span class="tl-time">${formatRelativeTime(rel)}</span>
+        <span class="tl-clock">${formatClockTime(r.timeStamp)}</span>
+        <div class="tl-track">
+          <div class="tl-marker" style="left:${pct}%">
+            <span class="tl-dot ${dotCls}"></span>
+            <span class="tl-label" title="${escHtml(label)}">${escHtml(label)}</span>
+          </div>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  timelineEl.innerHTML = axis + rows;
 }
 
 // ── 右侧详情面板 ──────────────────────────────────────────
@@ -204,9 +300,12 @@ function closeDetail() {
 
 function updateActiveHighlight() {
   listEl.querySelectorAll(".request-item.active").forEach(el => el.classList.remove("active"));
+  timelineEl.querySelectorAll(".tl-row.active").forEach(el => el.classList.remove("active"));
   if (currentDetailId) {
     const activeRow = listEl.querySelector(`.request-item[data-id="${currentDetailId}"]`);
     if (activeRow) activeRow.classList.add("active");
+    const activeTl = timelineEl.querySelector(`.tl-row[data-id="${currentDetailId}"]`);
+    if (activeTl) activeTl.classList.add("active");
   }
 }
 
@@ -304,9 +403,32 @@ listEl.addEventListener("click", (e) => {
   if (req) showDetail(req);
 });
 
+// 时间轴视图：点击事件行 → 显示详情
+timelineEl.addEventListener("click", (e) => {
+  const row = e.target.closest(".tl-row");
+  if (!row) return;
+  const id = Number(row.dataset.id);
+  const req = allRequests.find((r) => r._id === id);
+  if (req) showDetail(req);
+});
+
 // ── 按钮 ──────────────────────────────────────────────────
 
 document.getElementById("close-detail").addEventListener("click", closeDetail);
+
+// ── 视图切换（列表 / 时间轴） ───────────────────────
+function setView(view) {
+  currentView = view;
+  const isTimeline = view === "timeline";
+  listEl.style.display = isTimeline ? "none" : "";
+  timelineEl.classList.toggle("visible", isTimeline);
+  document.getElementById("btn-view-list").classList.toggle("primary", !isTimeline);
+  document.getElementById("btn-view-timeline").classList.toggle("primary", isTimeline);
+  if (isTimeline) renderTimeline();
+}
+
+document.getElementById("btn-view-list").addEventListener("click", () => setView("list"));
+document.getElementById("btn-view-timeline").addEventListener("click", () => setView("timeline"));
 
 document.getElementById("btn-select-all").addEventListener("click", () => {
   allRequests.forEach((r) => {

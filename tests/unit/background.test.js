@@ -86,6 +86,15 @@ function buildLocator(r) {
   return `page.locator("${r.tag ? r.tag.toLowerCase() : '*'}:visible")`;
 }
 
+// 复制 background.js：回放等待上限 + 真实间隔计算
+const MAX_REPLAY_DELAY_MS = 30000;
+function replayDelayMs(prevTs, curTs) {
+  if (prevTs == null || curTs == null) return 0;
+  const gap = curTs - prevTs;
+  if (!Number.isFinite(gap) || gap <= 0) return 0;
+  return Math.min(gap, MAX_REPLAY_DELAY_MS);
+}
+
 // ── parseCookies ─────────────────────────────────────
 
 describe("parseCookies", () => {
@@ -1002,6 +1011,76 @@ describe("消息处理器", () => {
 });
 
 // ════════════════════════════════════════════════════════
+//  downloadTextFile 测试（MV3 SW 用 data URL 下载）
+// ════════════════════════════════════════════════════════
+
+describe("downloadTextFile", () => {
+  // 复制 background.js 中的 downloadTextFile
+  function downloadTextFile(filename, content, mime) {
+    const dataUrl = `data:${mime};charset=utf-8,` + encodeURIComponent(content);
+    chrome.downloads.download({ url: dataUrl, filename, saveAs: true });
+  }
+
+  beforeEach(() => {
+    chrome.downloads.download.mockClear();
+  });
+
+  it("用 data URL 触发下载并带正确 filename/saveAs", () => {
+    downloadTextFile("a.js", "console.log(1)", "text/javascript");
+    const arg = chrome.downloads.download.mock.calls[0][0];
+    expect(arg.url.startsWith("data:text/javascript;charset=utf-8,")).toBe(true);
+    expect(arg.filename).toBe("a.js");
+    expect(arg.saveAs).toBe(true);
+  });
+
+  it("内容经 encodeURIComponent 编码（兼容中文）", () => {
+    downloadTextFile("b.json", '{"名":"值"}', "application/json");
+    const arg = chrome.downloads.download.mock.calls[0][0];
+    expect(arg.url).toContain(encodeURIComponent('{"名":"值"}'));
+    expect(arg.url).not.toContain("名");
+  });
+
+  it("正确拼接 mime 类型与文件名", () => {
+    downloadTextFile("requests-123.json", "[]", "application/json");
+    const arg = chrome.downloads.download.mock.calls[0][0];
+    expect(arg.url.startsWith("data:application/json;charset=utf-8,")).toBe(true);
+    expect(arg.filename).toBe("requests-123.json");
+  });
+});
+
+// ════════════════════════════════════════════════════════
+//  replayDelayMs 测试（真实间隔回放）
+// ════════════════════════════════════════════════════════
+
+describe("replayDelayMs", () => {
+  it("正常时间差返回对应毫秒数", () => {
+    expect(replayDelayMs(1000, 3500)).toBe(2500);
+  });
+
+  it("时间倒流（后一条更早）返回 0", () => {
+    expect(replayDelayMs(5000, 3000)).toBe(0);
+  });
+
+  it("时间戳相等返回 0", () => {
+    expect(replayDelayMs(2000, 2000)).toBe(0);
+  });
+
+  it("任一时间戳缺失返回 0", () => {
+    expect(replayDelayMs(null, 3000)).toBe(0);
+    expect(replayDelayMs(1000, undefined)).toBe(0);
+  });
+
+  it("非有限值返回 0", () => {
+    expect(replayDelayMs(0, Infinity)).toBe(0);
+    expect(replayDelayMs(NaN, 1000)).toBe(0);
+  });
+
+  it("超过上限截断到 MAX_REPLAY_DELAY_MS", () => {
+    expect(replayDelayMs(0, MAX_REPLAY_DELAY_MS + 99999)).toBe(MAX_REPLAY_DELAY_MS);
+  });
+});
+
+// ════════════════════════════════════════════════════════
 //  buildPlaywrightScript 测试
 // ════════════════════════════════════════════════════════
 
@@ -1045,7 +1124,7 @@ describe("buildPlaywrightScript", () => {
 
     if (firstUrl) {
       lines.push(`  await page.goto("${firstUrl}", { waitUntil: "domcontentloaded", timeout: 30000 });`);
-      lines.push(`  await page.waitForTimeout(2000);`);
+      lines.push(`  // 页面加载后的等待由下方真实录制间隔驱动，不再固定 2s`);
       lines.push(``);
     }
 
@@ -1053,22 +1132,32 @@ describe("buildPlaywrightScript", () => {
       (a, b) => (a.timeStamp || 0) - (b.timeStamp || 0)
     );
 
+    let prevTs = sorted.length ? sorted[0].timeStamp : null;
+
     for (const r of sorted) {
       if (r.source === "action") {
+        const delay = replayDelayMs(prevTs, r.timeStamp);
+        if (delay > 0) {
+          lines.push(`  await page.waitForTimeout(${delay});`);
+        }
         if (r.action === "click") {
           const loc = buildLocator(r);
           lines.push(`  // 点击 ${r.selector || r.text || r.tag}`);
           lines.push(`  await ${loc}.click();`);
-          lines.push(`  await page.waitForTimeout(500);`);
         } else if (r.action === "input") {
           const loc = buildLocator(r);
           const val = (r.value || "").replace(/`/g, "\\`").replace(/\$/g, "\\$");
           lines.push(`  // 输入 ${r.selector || r.placeholder || r.tag}`);
           lines.push(`  await ${loc}.fill(\`${val}\`);`);
         }
+        prevTs = r.timeStamp;
       } else if (r.source === "webRequest" || r.source === "xhr" || r.source === "fetch") {
         const method = r.method || "GET";
         if (method === "GET" && !r.requestBody) continue;
+        const delay = replayDelayMs(prevTs, r.timeStamp);
+        if (delay > 0) {
+          lines.push(`  await page.waitForTimeout(${delay});`);
+        }
         const url = r.url.replace(/'/g, "\\'");
         let body = "null";
         if (r.requestBody) {
@@ -1083,6 +1172,7 @@ describe("buildPlaywrightScript", () => {
         lines.push(`  await page.evaluate(async () => {`);
         lines.push(`    await fetch('${url}', { method: '${method}', body: ${body} });`);
         lines.push(`  });`);
+        prevTs = r.timeStamp;
       }
       lines.push(``);
     }
@@ -1277,6 +1367,48 @@ describe("buildPlaywrightScript", () => {
     const idx1 = script.indexOf("#btn1");
     expect(idx2).toBeLessThan(idx3);
     expect(idx3).toBeLessThan(idx1);
+  });
+
+  it("按真实录制间隔生成 waitForTimeout", () => {
+    const records = [
+      { source: "action", action: "click", selector: "#a", tag: "BUTTON", timeStamp: 1000 },
+      { source: "action", action: "click", selector: "#b", tag: "BUTTON", timeStamp: 3500 },
+    ];
+    const script = buildPlaywrightScript(records, {});
+    // 第二个点击前应等待真实间隔 2500ms
+    expect(script).toContain("await page.waitForTimeout(2500);");
+    // 不应再有固定 500ms
+    expect(script).not.toContain("waitForTimeout(500)");
+  });
+
+  it("第一个事件相对自身不产生等待", () => {
+    const records = [
+      { source: "action", action: "click", selector: "#only", tag: "BUTTON", timeStamp: 5000 },
+    ];
+    const script = buildPlaywrightScript(records, {});
+    expect(script).toContain(".click()");
+    expect(script).not.toContain("waitForTimeout");
+  });
+
+  it("goto 后不再固定等待 2000ms", () => {
+    const records = [
+      { type: "main_frame", url: "https://example.com/", timeStamp: 1000 },
+      { source: "action", action: "click", selector: "#x", tag: "BUTTON", timeStamp: 1800 },
+    ];
+    const script = buildPlaywrightScript(records, {});
+    expect(script).toContain("page.goto");
+    expect(script).not.toContain("waitForTimeout(2000)");
+    // 点击前应按真实间隔等待 800ms
+    expect(script).toContain("await page.waitForTimeout(800);");
+  });
+
+  it("超长间隔被截断到上限", () => {
+    const records = [
+      { source: "action", action: "click", selector: "#a", tag: "BUTTON", timeStamp: 0 },
+      { source: "action", action: "click", selector: "#b", tag: "BUTTON", timeStamp: 99999999 },
+    ];
+    const script = buildPlaywrightScript(records, {});
+    expect(script).toContain(`waitForTimeout(${MAX_REPLAY_DELAY_MS})`);
   });
 });
 

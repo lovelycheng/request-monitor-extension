@@ -830,3 +830,122 @@ describe("CDP Toggle", () => {
     expect(cdpEnabled).toBe(true);
   });
 });
+
+// ════════════════════════════════════════════════════════
+//  时间轴纯函数测试
+// ════════════════════════════════════════════════════════
+
+describe("时间轴纯函数", () => {
+  // 复制 popup.js 中的 shortenUrl（timelineLabel 依赖）
+  function shortenUrl(url) {
+    try {
+      const u = new URL(url);
+      const q = u.searchParams.toString();
+      const path = u.pathname;
+      let short = path || '/';
+      if (q) short += '?' + (q.length > 30 ? q.substring(0, 30) + '...' : q);
+      if (short.length > 80) short = short.substring(0, 80) + '...';
+      return short;
+    } catch {
+      return url && url.length > 80 ? url.substring(0, 80) + '...' : (url || '');
+    }
+  }
+
+  // 复制 popup.js 中的时间轴纯函数
+  function formatRelativeTime(ms) {
+    if (!Number.isFinite(ms) || ms < 0) ms = 0;
+    if (ms < 1000) return "+" + Math.round(ms) + "ms";
+    return "+" + (ms / 1000).toFixed(1) + "s";
+  }
+
+  function formatClockTime(ts) {
+    if (!Number.isFinite(ts)) return "";
+    const d = new Date(ts);
+    const pad = (n, w) => String(n).padStart(w, "0");
+    return (
+      pad(d.getHours(), 2) + ":" + pad(d.getMinutes(), 2) + ":" +
+      pad(d.getSeconds(), 2) + "." + pad(d.getMilliseconds(), 3)
+    );
+  }
+
+  function timeToPercent(ts, minTs, maxTs) {
+    if (!Number.isFinite(ts) || !Number.isFinite(minTs) || !Number.isFinite(maxTs)) return 0;
+    const range = maxTs - minTs;
+    if (range <= 0) return 0;
+    const pct = ((ts - minTs) / range) * 100;
+    return Math.max(0, Math.min(100, pct));
+  }
+
+  function timelineLabel(r) {
+    if (r.source === "action") {
+      return "[" + (r.action || "?") + "] " + (r.selector || r.text || r.tag || "");
+    }
+    const method = r.method || "";
+    const path = r.url ? shortenUrl(r.url) : "";
+    return (method + " " + path).trim() || r.url || "";
+  }
+
+  describe("formatRelativeTime", () => {
+    it("不足 1s 显示毫秒", () => {
+      expect(formatRelativeTime(0)).toBe("+0ms");
+      expect(formatRelativeTime(350)).toBe("+350ms");
+    });
+    it("≥1s 显示秒（保留 1 位小数）", () => {
+      expect(formatRelativeTime(1000)).toBe("+1.0s");
+      expect(formatRelativeTime(1234)).toBe("+1.2s");
+      expect(formatRelativeTime(12000)).toBe("+12.0s");
+    });
+    it("负数或非有限值归零", () => {
+      expect(formatRelativeTime(-500)).toBe("+0ms");
+      expect(formatRelativeTime(NaN)).toBe("+0ms");
+      expect(formatRelativeTime(Infinity)).toBe("+0ms");
+    });
+  });
+
+  describe("formatClockTime", () => {
+    it("格式化为本地 HH:MM:SS.mmm", () => {
+      const ts = new Date(2026, 0, 2, 3, 4, 5, 6).getTime();
+      expect(formatClockTime(ts)).toBe("03:04:05.006");
+    });
+    it("各分量补零", () => {
+      const ts = new Date(2026, 8, 9, 1, 2, 3, 40).getTime();
+      expect(formatClockTime(ts)).toBe("01:02:03.040");
+    });
+    it("非有限值返回空字符串", () => {
+      expect(formatClockTime(NaN)).toBe("");
+      expect(formatClockTime(Infinity)).toBe("");
+    });
+  });
+
+  describe("timeToPercent", () => {
+    it("起点 0%、终点 100%、中点 50%", () => {
+      expect(timeToPercent(1000, 1000, 3000)).toBe(0);
+      expect(timeToPercent(3000, 1000, 3000)).toBe(100);
+      expect(timeToPercent(2000, 1000, 3000)).toBe(50);
+    });
+    it("零区间返回 0", () => {
+      expect(timeToPercent(1000, 1000, 1000)).toBe(0);
+    });
+    it("越界截断到 [0,100]", () => {
+      expect(timeToPercent(500, 1000, 3000)).toBe(0);
+      expect(timeToPercent(9999, 1000, 3000)).toBe(100);
+    });
+    it("非有限输入返回 0", () => {
+      expect(timeToPercent(NaN, 0, 100)).toBe(0);
+      expect(timeToPercent(50, NaN, 100)).toBe(0);
+    });
+  });
+
+  describe("timelineLabel", () => {
+    it("action 显示 [动作] 定位串", () => {
+      expect(timelineLabel({ source: "action", action: "click", selector: "#btn" })).toBe("[click] #btn");
+    });
+    it("action 无 selector 时回退 text/tag", () => {
+      expect(timelineLabel({ source: "action", action: "input", text: "用户名" })).toBe("[input] 用户名");
+      expect(timelineLabel({ source: "action", action: "click", tag: "BUTTON" })).toBe("[click] BUTTON");
+    });
+    it("请求显示 方法+短路径", () => {
+      expect(timelineLabel({ source: "xhr", method: "POST", url: "https://api.example.com/user/login" })).toBe("POST /user/login");
+    });
+  });
+});

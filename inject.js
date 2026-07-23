@@ -28,6 +28,18 @@
     }
   }
 
+  // ── URL 归一化 ─────────────────────────────────────
+  // 页面常用相对路径发请求（如 fetch("/api/x")），而 background 的
+  // webRequest 捕获的是绝对 URL。两边 URL 不一致会导致 persistRequest
+  // 的合并匹配失败，responseBody 无法并入主记录。这里统一解析成绝对 URL。
+  function resolveUrl(u) {
+    try {
+      return new URL(u, location.href).href;
+    } catch (e) {
+      return u;
+    }
+  }
+
   // ── 响应体提取（纯函数） ───────────────────────────
   // responseType 非 text 时 responseText 不可访问，用 response 兜底
   function extractResponseBody(xhr) {
@@ -92,7 +104,7 @@
   const XHR = XMLHttpRequest.prototype;
   const origXHROpen = XHR.open;
   XHR.open = function (method, url) {
-    this._monitor = { method, url };
+    this._monitor = { method, url: resolveUrl(url) };
     return origXHROpen.apply(this, arguments);
   };
   const origXHRSend = XHR.send;
@@ -114,7 +126,8 @@
   // ── fetch ───────────────────────────────────────────
   const origFetch = window.fetch;
   window.fetch = function (input, init) {
-    const url = typeof input === "string" ? input : input.url;
+    const rawUrl = typeof input === "string" ? input : input.url;
+    const url = resolveUrl(rawUrl);
     const method = (init && init.method) || "GET";
     const initiatedAt = Date.now();
     const start = performance.now();
