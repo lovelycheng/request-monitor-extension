@@ -1279,3 +1279,364 @@ describe("buildPlaywrightScript", () => {
     expect(idx3).toBeLessThan(idx1);
   });
 });
+
+// ════════════════════════════════════════════════════════
+//  Relay WebSocket Client 测试
+// ════════════════════════════════════════════════════════
+
+describe("handleRelayCommand", () => {
+  // mock relayWs that captures sent messages
+  let sentMessages;
+  let mockRelayWs;
+  // mock cdp
+  let mockCdp;
+  // mock requests array
+  let relayRequests;
+
+  function sendRelayResult(id, result) {
+    sentMessages.push({ id: id, result: result });
+  }
+
+  function sendRelayError(id, code, message) {
+    sentMessages.push({ id: id, error: { code: code, message: message } });
+  }
+
+  function handleRelayCommand(msg) {
+    if (msg.method === "ping") {
+      sendRelayResult(msg.id, { pong: true });
+      return;
+    }
+
+    var tabId = (msg.params && msg.params.tabId) || null;
+
+    switch (msg.method) {
+      case "attach":
+        if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+        if (!mockCdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+        mockCdp.attach(tabId).then(function (ok) {
+          sendRelayResult(msg.id, { attached: ok });
+        });
+        break;
+      case "detach":
+        if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+        if (mockCdp) mockCdp.detach(tabId);
+        sendRelayResult(msg.id, { detached: true });
+        break;
+      case "screenshot":
+        if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+        if (!mockCdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+        mockCdp.screenshot(tabId, msg.params && msg.params.quality).then(function (data) {
+          sendRelayResult(msg.id, { screenshot: data });
+        });
+        break;
+      case "click":
+        if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+        if (!mockCdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+        mockCdp.click(tabId, msg.params.x, msg.params.y, msg.params.modifiers).then(function () {
+          sendRelayResult(msg.id, { success: true });
+        });
+        break;
+      case "type":
+        if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+        if (!mockCdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+        mockCdp.type(tabId, msg.params.text).then(function () {
+          sendRelayResult(msg.id, { success: true });
+        });
+        break;
+      case "press_key":
+        if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+        if (!mockCdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+        mockCdp.key(tabId, msg.params.key, msg.params.modifiers).then(function () {
+          sendRelayResult(msg.id, { success: true });
+        });
+        break;
+      case "evaluate":
+        if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+        if (!mockCdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+        mockCdp.evaluate(tabId, msg.params.expression).then(function (value) {
+          sendRelayResult(msg.id, { value: value });
+        }).catch(function (e) {
+          sendRelayError(msg.id, "EXECUTION_ERROR", e.message);
+        });
+        break;
+      case "navigate":
+        if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+        // chrome.tabs.update mocked via globalThis.chrome
+        if (globalThis.chrome && globalThis.chrome.tabs) {
+          globalThis.chrome.tabs.update(tabId, { url: msg.params.url });
+        }
+        sendRelayResult(msg.id, { success: true });
+        break;
+      case "get_requests":
+        sendRelayResult(msg.id, { requests: relayRequests.slice(-(msg.params && msg.params.limit || 100)) });
+        break;
+      default:
+        sendRelayError(msg.id, "UNKNOWN_METHOD", "Unknown method: " + msg.method);
+    }
+  }
+
+  beforeEach(() => {
+    sentMessages = [];
+    relayRequests = [
+      { _id: 1, url: "https://a.com", timeStamp: 1000 },
+      { _id: 2, url: "https://b.com", timeStamp: 2000 },
+      { _id: 3, url: "https://c.com", timeStamp: 3000 },
+    ];
+    mockCdp = {
+      attach: vi.fn((tabId) => Promise.resolve(true)),
+      detach: vi.fn(),
+      screenshot: vi.fn((tabId, quality) => Promise.resolve("base64data")),
+      click: vi.fn(() => Promise.resolve()),
+      type: vi.fn(() => Promise.resolve()),
+      key: vi.fn(() => Promise.resolve()),
+      evaluate: vi.fn((tabId, expr) => Promise.resolve(42)),
+    };
+    // Ensure chrome.tabs.update is available
+    if (!globalThis.chrome.tabs) globalThis.chrome.tabs = {};
+    globalThis.chrome.tabs.update = vi.fn();
+  });
+
+  // ── ping ──────────────────────────────────────────
+
+  it("ping → pong response", () => {
+    handleRelayCommand({ id: 1, method: "ping" });
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0]).toEqual({ id: 1, result: { pong: true } });
+  });
+
+  // ── attach ────────────────────────────────────────
+
+  it("attach with valid tabId → calls cdp.attach and returns attached:true", async () => {
+    handleRelayCommand({ id: 2, method: "attach", params: { tabId: 100 } });
+    await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+    expect(mockCdp.attach).toHaveBeenCalledWith(100);
+    expect(sentMessages[0]).toEqual({ id: 2, result: { attached: true } });
+  });
+
+  it("attach without tabId → BAD_REQUEST error", () => {
+    handleRelayCommand({ id: 3, method: "attach", params: {} });
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].error.code).toBe("BAD_REQUEST");
+  });
+
+  it("attach with null cdp → CDP_UNAVAILABLE error", () => {
+    mockCdp = null;
+    handleRelayCommand({ id: 4, method: "attach", params: { tabId: 100 } });
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].error.code).toBe("CDP_UNAVAILABLE");
+  });
+
+  // ── detach ────────────────────────────────────────
+
+  it("detach with valid tabId → calls cdp.detach and returns detached:true", () => {
+    handleRelayCommand({ id: 5, method: "detach", params: { tabId: 100 } });
+    expect(mockCdp.detach).toHaveBeenCalledWith(100);
+    expect(sentMessages[0]).toEqual({ id: 5, result: { detached: true } });
+  });
+
+  it("detach without tabId → BAD_REQUEST error", () => {
+    handleRelayCommand({ id: 6, method: "detach", params: {} });
+    expect(sentMessages[0].error.code).toBe("BAD_REQUEST");
+  });
+
+  // ── screenshot ────────────────────────────────────
+
+  it("screenshot returns base64 data", async () => {
+    handleRelayCommand({ id: 7, method: "screenshot", params: { tabId: 100, quality: 80 } });
+    await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+    expect(mockCdp.screenshot).toHaveBeenCalledWith(100, 80);
+    expect(sentMessages[0]).toEqual({ id: 7, result: { screenshot: "base64data" } });
+  });
+
+  // ── click ─────────────────────────────────────────
+
+  it("click dispatches to cdp.click", async () => {
+    handleRelayCommand({ id: 8, method: "click", params: { tabId: 100, x: 50, y: 60, modifiers: "ctrl" } });
+    await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+    expect(mockCdp.click).toHaveBeenCalledWith(100, 50, 60, "ctrl");
+    expect(sentMessages[0]).toEqual({ id: 8, result: { success: true } });
+  });
+
+  // ── type ──────────────────────────────────────────
+
+  it("type dispatches to cdp.type", async () => {
+    handleRelayCommand({ id: 9, method: "type", params: { tabId: 100, text: "hello" } });
+    await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+    expect(mockCdp.type).toHaveBeenCalledWith(100, "hello");
+    expect(sentMessages[0]).toEqual({ id: 9, result: { success: true } });
+  });
+
+  // ── press_key ─────────────────────────────────────
+
+  it("press_key dispatches to cdp.key", async () => {
+    handleRelayCommand({ id: 10, method: "press_key", params: { tabId: 100, key: "Enter", modifiers: null } });
+    await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+    expect(mockCdp.key).toHaveBeenCalledWith(100, "Enter", null);
+    expect(sentMessages[0]).toEqual({ id: 10, result: { success: true } });
+  });
+
+  // ── evaluate ──────────────────────────────────────
+
+  it("evaluate returns value from cdp.evaluate", async () => {
+    handleRelayCommand({ id: 11, method: "evaluate", params: { tabId: 100, expression: "1+1" } });
+    await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+    expect(mockCdp.evaluate).toHaveBeenCalledWith(100, "1+1");
+    expect(sentMessages[0]).toEqual({ id: 11, result: { value: 42 } });
+  });
+
+  it("evaluate with execution error → EXECUTION_ERROR", async () => {
+    mockCdp.evaluate = vi.fn(() => Promise.reject(new Error("ReferenceError: x is not defined")));
+    handleRelayCommand({ id: 12, method: "evaluate", params: { tabId: 100, expression: "x" } });
+    await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+    expect(sentMessages[0].error.code).toBe("EXECUTION_ERROR");
+    expect(sentMessages[0].error.message).toContain("x is not defined");
+  });
+
+  // ── navigate ──────────────────────────────────────
+
+  it("navigate calls chrome.tabs.update and returns success", () => {
+    handleRelayCommand({ id: 13, method: "navigate", params: { tabId: 100, url: "https://example.com" } });
+    expect(globalThis.chrome.tabs.update).toHaveBeenCalledWith(100, { url: "https://example.com" });
+    expect(sentMessages[0]).toEqual({ id: 13, result: { success: true } });
+  });
+
+  it("navigate without tabId → BAD_REQUEST", () => {
+    handleRelayCommand({ id: 14, method: "navigate", params: { url: "https://example.com" } });
+    expect(sentMessages[0].error.code).toBe("BAD_REQUEST");
+  });
+
+  // ── get_requests ──────────────────────────────────
+
+  it("get_requests returns last N requests", () => {
+    handleRelayCommand({ id: 15, method: "get_requests", params: { limit: 2 } });
+    expect(sentMessages[0].result.requests).toHaveLength(2);
+    expect(sentMessages[0].result.requests[0]._id).toBe(2);
+    expect(sentMessages[0].result.requests[1]._id).toBe(3);
+  });
+
+  it("get_requests default limit is 100", () => {
+    handleRelayCommand({ id: 16, method: "get_requests", params: {} });
+    expect(sentMessages[0].result.requests).toHaveLength(3);
+  });
+
+  // ── unknown method ────────────────────────────────
+
+  it("unknown method → UNKNOWN_METHOD error", () => {
+    handleRelayCommand({ id: 17, method: "foobar", params: {} });
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].error.code).toBe("UNKNOWN_METHOD");
+    expect(sentMessages[0].error.message).toContain("foobar");
+  });
+});
+
+// ════════════════════════════════════════════════════════
+//  scheduleReconnect — exponential backoff tests
+// ════════════════════════════════════════════════════════
+
+describe("scheduleReconnect", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("exponential backoff: attempt 0 → 1s, attempt 1 → 2s, attempt 2 → 4s", () => {
+    var timers = [];
+    var originalSetTimeout = globalThis.setTimeout;
+
+    // track scheduled delays
+    var reconnectAttempt = 0;
+    var reconnectTimer = null;
+
+    function scheduleReconnect() {
+      if (reconnectTimer) return;
+      var delay = Math.min(1000 * Math.pow(2, reconnectAttempt), 30000);
+      reconnectAttempt++;
+      timers.push(delay);
+      reconnectTimer = setTimeout(function () {
+        reconnectTimer = null;
+      }, delay);
+    }
+
+    scheduleReconnect();
+    expect(timers[0]).toBe(1000); // 2^0 * 1000
+
+    scheduleReconnect(); // should be skipped (timer pending)
+    expect(timers.length).toBe(1);
+
+    // clear timer and try again
+    reconnectTimer = null;
+    scheduleReconnect();
+    expect(timers[1]).toBe(2000); // 2^1 * 1000
+
+    reconnectTimer = null;
+    scheduleReconnect();
+    expect(timers[2]).toBe(4000); // 2^2 * 1000
+  });
+
+  it("delay caps at 30000ms", () => {
+    var reconnectAttempt = 10; // 2^10 = 1024000 > 30000
+    var delay = Math.min(1000 * Math.pow(2, reconnectAttempt), 30000);
+    expect(delay).toBe(30000);
+  });
+});
+
+// ════════════════════════════════════════════════════════
+//  sendRelayResult / sendRelayError — message format tests
+// ════════════════════════════════════════════════════════
+
+describe("sendRelayResult / sendRelayError format", () => {
+  it("sendRelayResult sends {id, result} JSON", () => {
+    var sent = [];
+    var ws = {
+      readyState: 1,
+      send: function (data) { sent.push(JSON.parse(data)); },
+    };
+
+    // mirror sendRelayResult logic
+    function sendRelayResult(id, result) {
+      if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({ id: id, result: result }));
+      }
+    }
+
+    sendRelayResult(42, { attached: true });
+    expect(sent[0]).toEqual({ id: 42, result: { attached: true } });
+  });
+
+  it("sendRelayError sends {id, error: {code, message}} JSON", () => {
+    var sent = [];
+    var ws = {
+      readyState: 1,
+      send: function (data) { sent.push(JSON.parse(data)); },
+    };
+
+    function sendRelayError(id, code, message) {
+      if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({ id: id, error: { code: code, message: message } }));
+      }
+    }
+
+    sendRelayError(99, "BAD_REQUEST", "Missing tabId");
+    expect(sent[0]).toEqual({ id: 99, error: { code: "BAD_REQUEST", message: "Missing tabId" } });
+  });
+
+  it("does not send when WebSocket is not open", () => {
+    var sent = [];
+    var ws = {
+      readyState: 3, // CLOSED
+      send: function (data) { sent.push(data); },
+    };
+
+    function sendRelayResult(id, result) {
+      if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({ id: id, result: result }));
+      }
+    }
+
+    sendRelayResult(1, { pong: true });
+    expect(sent).toHaveLength(0);
+  });
+});

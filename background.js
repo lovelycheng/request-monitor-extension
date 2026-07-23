@@ -664,3 +664,137 @@ function buildLocator(r) {
   if (r.tag === "A" && r.url) return `page.locator('a[href="${r.url}"]')`;
   return `page.locator("${r.tag ? r.tag.toLowerCase() : '*'}:visible")`;
 }
+
+// ── Relay WebSocket Client ──────────────────────────
+var relayWs = null;
+var relayReconnectTimer = null;
+var relayReconnectAttempt = 0;
+var RELAY_URL = "ws://127.0.0.1:9223";
+
+function connectToRelay() {
+  if (relayWs && relayWs.readyState === 1) return;
+  try {
+    relayWs = new WebSocket(RELAY_URL);
+  } catch (e) {
+    scheduleReconnect();
+    return;
+  }
+
+  relayWs.onopen = function () {
+    relayReconnectAttempt = 0;
+    // Send extension info
+    relayWs.send(JSON.stringify({
+      method: "extensionInfo",
+      params: { version: chrome.runtime.getManifest().version, capabilities: ["cdp", "recording"] },
+    }));
+  };
+
+  relayWs.onmessage = function (e) {
+    var msg;
+    try { msg = JSON.parse(e.data); } catch (err) { return; }
+    handleRelayCommand(msg);
+  };
+
+  relayWs.onclose = function () {
+    relayWs = null;
+    scheduleReconnect();
+  };
+
+  relayWs.onerror = function () {};
+}
+
+function scheduleReconnect() {
+  if (relayReconnectTimer) return;
+  var delay = Math.min(1000 * Math.pow(2, relayReconnectAttempt), 30000);
+  relayReconnectAttempt++;
+  relayReconnectTimer = setTimeout(function () {
+    relayReconnectTimer = null;
+    connectToRelay();
+  }, delay);
+}
+
+function sendRelayResult(id, result) {
+  if (relayWs && relayWs.readyState === 1) {
+    relayWs.send(JSON.stringify({ id: id, result: result }));
+  }
+}
+
+function sendRelayError(id, code, message) {
+  if (relayWs && relayWs.readyState === 1) {
+    relayWs.send(JSON.stringify({ id: id, error: { code: code, message: message } }));
+  }
+}
+
+function handleRelayCommand(msg) {
+  if (msg.method === "ping") {
+    sendRelayResult(msg.id, { pong: true });
+    return;
+  }
+
+  var tabId = (msg.params && msg.params.tabId) || null;
+
+  switch (msg.method) {
+    case "attach":
+      if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+      if (!cdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+      cdp.attach(tabId).then(function (ok) {
+        sendRelayResult(msg.id, { attached: ok });
+      });
+      break;
+    case "detach":
+      if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+      if (cdp) cdp.detach(tabId);
+      sendRelayResult(msg.id, { detached: true });
+      break;
+    case "screenshot":
+      if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+      if (!cdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+      cdp.screenshot(tabId, msg.params && msg.params.quality).then(function (data) {
+        sendRelayResult(msg.id, { screenshot: data });
+      });
+      break;
+    case "click":
+      if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+      if (!cdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+      cdp.click(tabId, msg.params.x, msg.params.y, msg.params.modifiers).then(function () {
+        sendRelayResult(msg.id, { success: true });
+      });
+      break;
+    case "type":
+      if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+      if (!cdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+      cdp.type(tabId, msg.params.text).then(function () {
+        sendRelayResult(msg.id, { success: true });
+      });
+      break;
+    case "press_key":
+      if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+      if (!cdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+      cdp.key(tabId, msg.params.key, msg.params.modifiers).then(function () {
+        sendRelayResult(msg.id, { success: true });
+      });
+      break;
+    case "evaluate":
+      if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+      if (!cdp) { sendRelayError(msg.id, "CDP_UNAVAILABLE", "CDP not available"); return; }
+      cdp.evaluate(tabId, msg.params.expression).then(function (value) {
+        sendRelayResult(msg.id, { value: value });
+      }).catch(function (e) {
+        sendRelayError(msg.id, "EXECUTION_ERROR", e.message);
+      });
+      break;
+    case "navigate":
+      if (!tabId) { sendRelayError(msg.id, "BAD_REQUEST", "Missing tabId"); return; }
+      chrome.tabs.update(tabId, { url: msg.params.url });
+      sendRelayResult(msg.id, { success: true });
+      break;
+    case "get_requests":
+      sendRelayResult(msg.id, { requests: requests.slice(-(msg.params && msg.params.limit || 100)) });
+      break;
+    default:
+      sendRelayError(msg.id, "UNKNOWN_METHOD", "Unknown method: " + msg.method);
+  }
+}
+
+// Auto-connect on startup (with delay to let SW initialize)
+setTimeout(connectToRelay, 1000);
