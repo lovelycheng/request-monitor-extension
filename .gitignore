@@ -1,6 +1,7 @@
 # ── 凭据 & 会话 (不提交) ──
 credentials.json
 browser-state.json
+browser-profile/
 
 # ── 依赖 ──
 node_modules/
@@ -14,6 +15,7 @@ CLAUDE.md
 
 # ── .开头配置文件夹 ──
 .opencode/
+.superpowers/
 
 # ── IDE / 编辑器 ──
 .idea/
@@ -26,3 +28,12 @@ CLAUDE.md
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ── 开发临时文件 ──
+*.stackdump
+*.png
+audit-review.js
+record-interactive.js
+test-cdp.mjs
+verify-click.js
+sg-reviewed-shas
