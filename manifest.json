@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "监听浏览器所有网络请求、DOM 操作触发的请求，支持查看和导出",
   "permissions": [
+    "debugger",
     "webRequest",
     "storage",
     "downloads",
@@ -18,7 +19,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "js": ["accessibility-tree.js", "content.js"],
       "run_at": "document_start",
       "all_frames": true
     }

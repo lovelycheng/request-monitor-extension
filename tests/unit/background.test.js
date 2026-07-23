@@ -484,6 +484,165 @@ function persistRequest(data) {
 }
 
 // ════════════════════════════════════════════════════════
+//  mergeCDPResponse（CDP 响应体合并到已有请求记录）
+// ════════════════════════════════════════════════════════
+
+// 重新实现 mergeCDPResponse 以供测试（与 background.js 保持同步）
+function mergeCDPResponse(requestsArr, cdpInst, tabId, entry) {
+  var timeWindow = 2000;
+  var entryTs = entry.timestamp ? entry.timestamp * 1000 : Date.now();
+  var existing = requestsArr.find(function (r) {
+    return r.url === entry.url &&
+      r.method === entry.method &&
+      Math.abs((r.timeStamp || 0) - entryTs) < timeWindow;
+  });
+
+  if (existing) {
+    return cdpInst.getResponseBody(tabId, entry.requestId).then(function (result) {
+      if (result.base64) {
+        existing.responseBodyFull = "[base64 binary data]";
+      } else {
+        try { existing.responseBodyFull = JSON.parse(result.body); }
+        catch (e) { existing.responseBodyFull = result.body; }
+      }
+      existing.cdpRequestId = entry.requestId;
+      chrome.storage.local.set({ requests: requestsArr.slice(-200) });
+    });
+  }
+  return Promise.resolve();
+}
+
+describe("mergeCDPResponse", () => {
+  let mockCdp;
+
+  beforeEach(() => {
+    seq = 0;
+    requests = [];
+    mockCdp = {
+      getResponseBody: vi.fn((tabId, requestId) =>
+        Promise.resolve({ body: '{"code":0,"data":"ok"}', base64: false })
+      ),
+    };
+  });
+
+  it("合并 CDP 响应体到匹配的已有请求", async () => {
+    const ts = 1700000000000;
+    const existingReq = {
+      _id: 1,
+      source: "webRequest",
+      url: "https://api.example.com/data",
+      method: "POST",
+      timeStamp: ts,
+    };
+    requests.push(existingReq);
+
+    const cdpEntry = {
+      requestId: "cdp-req-1",
+      url: "https://api.example.com/data",
+      method: "POST",
+      timestamp: ts / 1000, // CDP 用秒
+    };
+
+    await mergeCDPResponse(requests, mockCdp, 123, cdpEntry);
+
+    expect(existingReq.responseBodyFull).toEqual({ code: 0, data: "ok" });
+    expect(existingReq.cdpRequestId).toBe("cdp-req-1");
+    expect(mockCdp.getResponseBody).toHaveBeenCalledWith(123, "cdp-req-1");
+  });
+
+  it("CDP entry 无匹配请求时不创建新记录", async () => {
+    requests.push({
+      _id: 1,
+      source: "webRequest",
+      url: "https://api.example.com/other",
+      method: "GET",
+      timeStamp: 1700000000000,
+    });
+
+    const cdpEntry = {
+      requestId: "cdp-req-2",
+      url: "https://api.example.com/data",
+      method: "POST",
+      timestamp: 1700000000,
+    };
+
+    await mergeCDPResponse(requests, mockCdp, 123, cdpEntry);
+
+    expect(requests.length).toBe(1); // 没有新增
+    expect(mockCdp.getResponseBody).not.toHaveBeenCalled();
+  });
+
+  it("时间窗口超过 2 秒不合并", async () => {
+    const ts = 1700000000000;
+    requests.push({
+      _id: 1,
+      source: "webRequest",
+      url: "https://api.example.com/data",
+      method: "POST",
+      timeStamp: ts,
+    });
+
+    const cdpEntry = {
+      requestId: "cdp-req-3",
+      url: "https://api.example.com/data",
+      method: "POST",
+      timestamp: (ts / 1000) + 3, // 3 秒后，超过窗口
+    };
+
+    await mergeCDPResponse(requests, mockCdp, 123, cdpEntry);
+
+    expect(requests[0].responseBodyFull).toBeUndefined();
+    expect(requests[0].cdpRequestId).toBeUndefined();
+  });
+
+  it("base64 响应存为标记字符串", async () => {
+    mockCdp.getResponseBody = vi.fn(() =>
+      Promise.resolve({ body: "SGVsbG8=", base64: true })
+    );
+    const ts = 1700000000000;
+    const existingReq = {
+      _id: 1,
+      url: "https://api.example.com/img",
+      method: "GET",
+      timeStamp: ts,
+    };
+    requests.push(existingReq);
+
+    await mergeCDPResponse(requests, mockCdp, 123, {
+      requestId: "cdp-req-4",
+      url: "https://api.example.com/img",
+      method: "GET",
+      timestamp: ts / 1000,
+    });
+
+    expect(existingReq.responseBodyFull).toBe("[base64 binary data]");
+  });
+
+  it("JSON 解析失败时保留原始字符串", async () => {
+    mockCdp.getResponseBody = vi.fn(() =>
+      Promise.resolve({ body: "not json {broken", base64: false })
+    );
+    const ts = 1700000000000;
+    const existingReq = {
+      _id: 1,
+      url: "https://api.example.com/html",
+      method: "GET",
+      timeStamp: ts,
+    };
+    requests.push(existingReq);
+
+    await mergeCDPResponse(requests, mockCdp, 123, {
+      requestId: "cdp-req-5",
+      url: "https://api.example.com/html",
+      method: "GET",
+      timestamp: ts / 1000,
+    });
+
+    expect(existingReq.responseBodyFull).toBe("not json {broken");
+  });
+});
+
+// ════════════════════════════════════════════════════════
 //  buildLocator 边界用例（补充）
 // ════════════════════════════════════════════════════════
 

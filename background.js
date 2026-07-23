@@ -1,9 +1,17 @@
+// Import CDP controller (service worker uses importScripts, not ES modules)
+if (typeof importScripts !== "undefined") {
+  try { importScripts("cdp-controller.js"); } catch (e) { /* not in service worker context */ }
+}
+
 const MAX_RECORDS = 500;
 let requests = [];
 let tabRequestMap = {};
 let seq = 1;
 let cookieJar = {};
 let _stateRestored = false; // 标记 restoreState 是否已完成
+
+// CDP Controller — loaded from cdp-controller.js
+var cdp = typeof CDPController !== "undefined" ? new CDPController() : null;
 
 // 静态资源类型：这些请求不录制（JS/CSS/图片/字体/媒体/WS/ping）
 const SKIP_TYPES = new Set([
@@ -290,6 +298,35 @@ function mergeCookie(url, cookies) {
 }
 
 // ════════════════════════════════════════════════════
+//  CDP 响应体合并
+//  将 CDP 抓到的完整 response body 合并到已有请求记录中
+// ════════════════════════════════════════════════════
+
+function mergeCDPResponse(tabId, entry) {
+  if (!cdp) return;
+  var timeWindow = 2000;
+  var entryTs = entry.timestamp ? entry.timestamp * 1000 : Date.now();
+  var existing = requests.find(function (r) {
+    return r.url === entry.url &&
+      r.method === entry.method &&
+      Math.abs((r.timeStamp || 0) - entryTs) < timeWindow;
+  });
+
+  if (existing) {
+    cdp.getResponseBody(tabId, entry.requestId).then(function (result) {
+      if (result.base64) {
+        existing.responseBodyFull = "[base64 binary data]";
+      } else {
+        try { existing.responseBodyFull = JSON.parse(result.body); }
+        catch (e) { existing.responseBodyFull = result.body; }
+      }
+      existing.cdpRequestId = entry.requestId;
+      chrome.storage.local.set({ requests: requests.slice(-200) });
+    }).catch(function () {});
+  }
+}
+
+// ════════════════════════════════════════════════════
 // ════════════════════════════════════════════════════
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -464,6 +501,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
       sendResponse({ success: true });
       break;
+
+    // ── CDP 消息类型 ──────────────────────────────────
+
+    case "CDP_START_RECORDING":
+      {
+        var tabId = msg.tabId;
+        if (!cdp) { sendResponse({ success: false, error: "CDP not available" }); break; }
+        cdp.attach(tabId).then(function (ok) {
+          if (ok) {
+            cdp.onNetworkEvent(tabId, function (evt) {
+              if (evt.method === "Network.responseReceived") {
+                mergeCDPResponse(tabId, evt.params);
+              }
+            });
+          }
+          sendResponse({ success: ok });
+        });
+      }
+      return true; // async response
+
+    case "CDP_STOP_RECORDING":
+      if (cdp) cdp.detach(msg.tabId);
+      sendResponse({ success: true });
+      break;
+
+    case "CDP_SCREENSHOT":
+      if (!cdp) { sendResponse({ error: "CDP not available" }); break; }
+      cdp.screenshot(msg.tabId, msg.quality).then(function (data) {
+        sendResponse({ screenshot: data });
+      });
+      return true;
   }
   return true;
 });
