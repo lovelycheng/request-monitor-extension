@@ -129,7 +129,22 @@
     return path.join(" > ");
   }
 
+  function inferRoleFromEl(el) {
+    var explicit = el.getAttribute && el.getAttribute("role");
+    if (explicit) return explicit;
+    var tag = (el.tagName || "").toLowerCase();
+    switch (tag) {
+      case "button": return "button";
+      case "a": return "link";
+      case "input": return "textbox";
+      case "select": return "combobox";
+      case "textarea": return "textbox";
+      default: return "";
+    }
+  }
+
   function getElInfo(el) {
+    var tree = typeof globalThis.__rmAccessibilityTree !== "undefined" ? globalThis.__rmAccessibilityTree : null;
     return {
       selector: buildSelector(el),
       tag: el.tagName,
@@ -141,6 +156,10 @@
       text: (el.textContent || "").trim().substring(0, 60),
       href: el.href || null,
       value: el.value !== undefined ? String(el.value).substring(0, 200) : null,
+      ref: tree ? tree.getRefForElement(el) : null,
+      role: inferRoleFromEl(el),
+      ariaLabel: el.getAttribute ? el.getAttribute("aria-label") : null,
+      boundingRect: el.getBoundingClientRect ? (function() { var r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; })() : null,
     };
   }
 
