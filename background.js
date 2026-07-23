@@ -306,9 +306,12 @@ function mergeCDPResponse(tabId, entry) {
   if (!cdp) return;
   var timeWindow = 2000;
   var entryTs = entry.timestamp ? entry.timestamp * 1000 : Date.now();
+  var resp = entry.response || {};
+  var url = resp.url || entry.url;
+  var method = resp.requestMethod || entry.method;
   var existing = requests.find(function (r) {
-    return r.url === entry.url &&
-      r.method === entry.method &&
+    return r.url === url &&
+      r.method === method &&
       Math.abs((r.timeStamp || 0) - entryTs) < timeWindow;
   });
 

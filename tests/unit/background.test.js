@@ -491,9 +491,12 @@ function persistRequest(data) {
 function mergeCDPResponse(requestsArr, cdpInst, tabId, entry) {
   var timeWindow = 2000;
   var entryTs = entry.timestamp ? entry.timestamp * 1000 : Date.now();
+  var resp = entry.response || {};
+  var url = resp.url || entry.url;
+  var method = resp.requestMethod || entry.method;
   var existing = requestsArr.find(function (r) {
-    return r.url === entry.url &&
-      r.method === entry.method &&
+    return r.url === url &&
+      r.method === method &&
       Math.abs((r.timeStamp || 0) - entryTs) < timeWindow;
   });
 
@@ -538,9 +541,12 @@ describe("mergeCDPResponse", () => {
 
     const cdpEntry = {
       requestId: "cdp-req-1",
-      url: "https://api.example.com/data",
-      method: "POST",
       timestamp: ts / 1000, // CDP 用秒
+      response: {
+        url: "https://api.example.com/data",
+        requestMethod: "POST",
+        status: 200,
+      },
     };
 
     await mergeCDPResponse(requests, mockCdp, 123, cdpEntry);
@@ -561,9 +567,12 @@ describe("mergeCDPResponse", () => {
 
     const cdpEntry = {
       requestId: "cdp-req-2",
-      url: "https://api.example.com/data",
-      method: "POST",
       timestamp: 1700000000,
+      response: {
+        url: "https://api.example.com/data",
+        requestMethod: "POST",
+        status: 200,
+      },
     };
 
     await mergeCDPResponse(requests, mockCdp, 123, cdpEntry);
@@ -584,9 +593,12 @@ describe("mergeCDPResponse", () => {
 
     const cdpEntry = {
       requestId: "cdp-req-3",
-      url: "https://api.example.com/data",
-      method: "POST",
       timestamp: (ts / 1000) + 3, // 3 秒后，超过窗口
+      response: {
+        url: "https://api.example.com/data",
+        requestMethod: "POST",
+        status: 200,
+      },
     };
 
     await mergeCDPResponse(requests, mockCdp, 123, cdpEntry);
@@ -610,9 +622,12 @@ describe("mergeCDPResponse", () => {
 
     await mergeCDPResponse(requests, mockCdp, 123, {
       requestId: "cdp-req-4",
-      url: "https://api.example.com/img",
-      method: "GET",
       timestamp: ts / 1000,
+      response: {
+        url: "https://api.example.com/img",
+        requestMethod: "GET",
+        status: 200,
+      },
     });
 
     expect(existingReq.responseBodyFull).toBe("[base64 binary data]");
@@ -633,9 +648,12 @@ describe("mergeCDPResponse", () => {
 
     await mergeCDPResponse(requests, mockCdp, 123, {
       requestId: "cdp-req-5",
-      url: "https://api.example.com/html",
-      method: "GET",
       timestamp: ts / 1000,
+      response: {
+        url: "https://api.example.com/html",
+        requestMethod: "GET",
+        status: 200,
+      },
     });
 
     expect(existingReq.responseBodyFull).toBe("not json {broken");
