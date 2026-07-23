@@ -1,0 +1,20 @@
+{
+  "name": "request-monitor-extension",
+  "version": "1.0.0",
+  "description": "监听浏览器 **所有网络请求**、**DOM 操作触发的请求**、**用户交互触发的请求**。 支持选中请求导出为 **Playwright 可执行脚本**。",
+  "main": "audit-review.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "npx vitest run",
+    "relay": "node relay.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "playwright": "^1.61.1",
+    "ws": "^8.21.1"
+  }
+}
